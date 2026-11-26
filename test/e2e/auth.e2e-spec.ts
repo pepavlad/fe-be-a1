@@ -1,4 +1,4 @@
-import { Controller, Get, Module, UseGuards } from '@nestjs/common';
+import { Controller, Get, Module, Post, UseGuards } from '@nestjs/common';
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import * as jwt from 'jsonwebtoken';
 import type { Response as InjectResponse } from 'light-my-request';
@@ -9,6 +9,7 @@ import { ServiceUnavailableError } from '@/modules/auth/auth.errors';
 import { AuthModule } from '@/modules/auth/auth.module';
 import { CurrentUserId } from '@/modules/auth/decorators/current-user-id.decorator';
 import { AccessTokenGuard } from '@/modules/auth/guards/access-token.guard';
+import { CsrfGuard } from '@/modules/auth/guards/csrf.guard';
 import { TokenService } from '@/modules/auth/token.service';
 import { UsersService } from '@/modules/users/users.service';
 
@@ -27,6 +28,13 @@ class ProtectedController {
   @Get()
   @UseGuards(AccessTokenGuard)
   whoAmI(@CurrentUserId() userId: string | undefined) {
+    return { userId };
+  }
+
+  /** A state-changing route, guarded as the README's RBAC recipe says. */
+  @Post()
+  @UseGuards(CsrfGuard, AccessTokenGuard)
+  change(@CurrentUserId() userId: string | undefined) {
     return { userId };
   }
 }
@@ -864,6 +872,24 @@ describe('Auth (e2e, real Postgres)', () => {
       expect(swapped.json()).toMatchObject({ code: 'invalid_session' });
       expect(none.statusCode).toBe(401);
       expect(none.body).toBe(swapped.body);
+    });
+
+    it('a state-changing route with CsrfGuard: 403 for a foreign Origin, 201 for the same origin', async () => {
+      const userId = await createUser();
+      const { access } = await loginTokens();
+      const change = (origin: string) =>
+        post('/e2e-protected', undefined, {
+          ...withCookies({ access_token: access }),
+          origin,
+        });
+
+      const foreign = await change('https://evil.example');
+      const same = await change('http://localhost:80');
+
+      expect(foreign.statusCode).toBe(403);
+      expect(foreign.json()).toMatchObject({ code: 'csrf_rejected' });
+      expect(same.statusCode).toBe(201);
+      expect(same.json()).toEqual({ userId });
     });
 
     it('503, not 401, when the user lookup fails', async () => {

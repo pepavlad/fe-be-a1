@@ -57,7 +57,46 @@ describe('CsrfGuard', () => {
     ).toThrow(CsrfRejectedError);
   });
 
-  it('does not check GET', () => {
-    expect(run({ method: 'GET', origin: 'https://evil.example' })).toBe(true);
+  it.each(['GET', 'HEAD', 'OPTIONS'])(
+    'does not check the safe method %s',
+    (method) => {
+      expect(run({ method, origin: 'https://evil.example' })).toBe(true);
+    },
+  );
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
+    'rejects %s from an untrusted origin',
+    (method) => {
+      expect(() => run({ method, origin: 'https://evil.example' })).toThrow(
+        CsrfRejectedError,
+      );
+    },
+  );
+
+  it.each(['PUT', 'PATCH', 'DELETE'])(
+    'applies the same rules to %s',
+    (method) => {
+      expect(run({ method, origin: 'https://api.example' })).toBe(true);
+      expect(run({ method, origin: 'https://app.example', csrf: '1' })).toBe(
+        true,
+      );
+      expect(run({ method })).toBe(true);
+    },
+  );
+
+  it("rejects Origin 'null' (sandboxed or opaque origin)", () => {
+    expect(() => run({ origin: 'null', csrf: '1' })).toThrow(CsrfRejectedError);
+  });
+
+  it('rejects an empty Origin when no frontend origin is configured', () => {
+    expect(() => run({ origin: '', csrf: '1' }, null)).toThrow(
+      CsrfRejectedError,
+    );
+  });
+
+  it("rejects the trusted origin with header ' 1'", () => {
+    expect(() => run({ origin: 'https://app.example', csrf: ' 1' })).toThrow(
+      CsrfRejectedError,
+    );
   });
 });

@@ -5,8 +5,13 @@ import { AuthConfig } from '../auth.config';
 import { CSRF_HEADER } from '../auth.constants';
 import { CsrfRejectedError } from '../auth.errors';
 
+/** Methods that must not change state, so they are not checked. */
+const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
+
 /**
- * Origin check for POST. No Origin (non-browser client) is allowed. Otherwise
+ * Origin check for every non-safe method (anything but GET, HEAD, OPTIONS).
+ * Exported by AuthModule: state-changing routes of other modules use
+ * `@UseGuards(CsrfGuard, AccessTokenGuard)`. No Origin (non-browser client) is allowed. Otherwise
  * the Origin must be this server's own origin, or the configured frontend
  * origin together with the custom header (which forces a CORS preflight).
  * Comparison is exact string equality.
@@ -17,7 +22,7 @@ export class CsrfGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<FastifyRequest>();
-    if (req.method !== 'POST') return true;
+    if (SAFE_METHODS.has(req.method)) return true;
 
     const origin = req.headers.origin;
     if (origin === undefined) return true;

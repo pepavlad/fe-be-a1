@@ -15,8 +15,10 @@ import { LoginChallengeService } from './login-challenge.service';
 import { TokenService } from './token.service';
 
 /**
- * Public API: `AccessTokenGuard` (with `CurrentUserId`) protects routes in other
- * modules; `AuthService` is exported only because the guard depends on it.
+ * Public API: `AccessTokenGuard` (with `CurrentUserId`, imported from its file)
+ * protects routes in other modules; `CsrfGuard` goes before it on state-changing
+ * routes. `AuthService` and `AuthConfig` are exported only because the guards
+ * depend on them.
  */
 @Module({
   imports: [
@@ -34,6 +36,6 @@ import { TokenService } from './token.service';
     AccessTokenGuard,
     CsrfGuard,
   ],
-  exports: [AccessTokenGuard, AuthService],
+  exports: [AccessTokenGuard, CsrfGuard, AuthService, AuthConfig],
 })
 export class AuthModule {}

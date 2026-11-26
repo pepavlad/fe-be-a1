@@ -56,9 +56,9 @@ Unexpected errors are never a 401: a DB outage during `refresh` or a guarded req
 
 ## CSRF and cross-site setup
 
-`CsrfGuard` covers every route of the controller but **checks only `POST`**. A future `PUT` / `PATCH` / `DELETE` route that relies on it would get no CSRF check, so the guard must be extended first.
+`CsrfGuard` covers every route of the auth controller and checks **every non-safe method**: anything except `GET`, `HEAD` and `OPTIONS` (so `POST`, `PUT`, `PATCH`, `DELETE`). Safe methods pass unchecked, so a `GET` route must never change state. `AuthModule` exports the guard for state-changing routes of other modules (see Connecting RBAC).
 
-Rules for a POST:
+Rules for a non-safe method:
 
 - No `Origin` header (not a browser cross-origin request) is allowed.
 - `Origin` equal to this server's origin (`${protocol}://${host}`) is allowed. Behind a TLS proxy set `TRUST_PROXY=true`, otherwise `request.protocol` is `http` and the same-origin check fails.
@@ -69,7 +69,7 @@ Setup for a frontend on another origin:
 
 1. `FRONTEND_ORIGIN=https://app.example.com`: exact origin, no path, no trailing slash (Joi checks it). Empty means same origin only. It is also the only CORS origin (`main.ts`); with an empty value CORS is off.
 2. If the frontend is on a different **site** (not just a different origin of the same site), set `AUTH_COOKIE_CROSS_SITE=true`: both cookies become `SameSite=None; Secure`. There is no automatic detection.
-3. The client sends `credentials: "include"` and the header `X-CSRF-Protection: 1` on every POST.
+3. The client sends `credentials: "include"` and the header `X-CSRF-Protection: 1` on every non-safe request (`POST`, `PUT`, `PATCH`, `DELETE`).
 
 **HTTPS is the deployment's job.** Cookies are always `Secure` (no switch), so a browser never sends them over plain http; the app adds no HTTPS guard and no error for it. Enforce TLS and HSTS at the proxy, and set `TRUST_PROXY=true` only behind a proxy that overwrites `X-Forwarded-For` (see the registration README).
 
@@ -87,8 +87,9 @@ The `auth` and `registration` throttlers are both named; `ThrottlerGuard` applie
 
 RBAC is not built yet. It gets the verified user id only; the JWT carries no roles, so roles are loaded from server data.
 
-- Protect a route with `@UseGuards(AccessTokenGuard)` and read the user with `@CurrentUserId()` (it returns `request.userId`).
-- `AuthModule` exports `AccessTokenGuard` and `AuthService` (the guard depends on it). A module that uses the guard does `imports: [AuthModule]`.
+- Protect a read-only route with `@UseGuards(AccessTokenGuard)` and read the user with `@CurrentUserId()` (it returns `request.userId`; import it from `auth/decorators/current-user-id.decorator.ts`, it is not a module export).
+- Protect a state-changing route (`POST`, `PUT`, `PATCH`, `DELETE`) with `@UseGuards(CsrfGuard, AccessTokenGuard)`: the Origin check runs first, before any token or DB work. The access cookie alone is no CSRF defence when `AUTH_COOKIE_CROSS_SITE=true` (`SameSite=None`).
+- `AuthModule` exports `AccessTokenGuard`, `CsrfGuard`, and `AuthService` / `AuthConfig` (only because the guards depend on them). A module that uses the guards does `imports: [AuthModule]`.
 - RBAC should be a second guard that runs after `AccessTokenGuard`, takes `request.userId`, and checks roles from its own tables. Auth never depends on RBAC.
 
 ## Layout
@@ -106,7 +107,7 @@ auth/
   entities/login-attempt.entity.ts
   filters/auth-errors.filter.ts     controller-scoped: 503 for unexpected errors
   guards/access-token.guard.ts      public API
-  guards/csrf.guard.ts              Origin check for POST
+  guards/csrf.guard.ts              public API: Origin check for non-safe methods
   decorators/current-user-id.decorator.ts   public API
   utils/auth-cookies.ts
   templates/login-email.ts          subject + text of the OTP / link emails
