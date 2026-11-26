@@ -14,7 +14,7 @@ A user logs in with email + password. Depending on config the server answers wit
 
 Tokens, the OTP and the link secret are never in a response body, a JS-readable header or a URL query. The code and the link token only travel by email (the link is `<LOGIN_LINK_BASE_URL>#token=<attemptId>.<secret>`, in the fragment so it never reaches a server log); only an HMAC-SHA256 is stored.
 
-`login`, `login/confirm` and `login/resend` are rate limited per IP by the named `auth` throttler (`AUTH_THROTTLE_*`, default 10 per 60 s). Guards run before pipes and the service, so the limit applies before any bcrypt work. `refresh` and `logout` are not throttled.
+`login`, `login/confirm` and `login/resend` are rate limited by the named `auth` throttler (`AUTH_THROTTLE_*`, default 10 per 60 s) **per route per IP**: each of the three routes has its own bucket, so one IP gets 10 logins, 10 confirms and 10 resends per 60 s. The throttler's 429 carries a `Retry-After-auth` header (the throttler's name is appended), while `resend_too_soon` sends a plain `Retry-After`. Guards run before pipes and the service, so the limit applies before any bcrypt work. `refresh` and `logout` are not throttled.
 
 ## Errors
 
@@ -63,13 +63,13 @@ Unexpected errors are never a 401: a DB outage during `refresh` or a guarded req
 Rules for a non-safe method:
 
 - No `Origin` header (not a browser cross-origin request) is allowed.
-- `Origin` equal to this server's origin (`${protocol}://${host}`) is allowed. Behind a TLS proxy set `TRUST_PROXY=true`, otherwise `request.protocol` is `http` and the same-origin check fails.
+- `Origin` equal to this server's origin (`${protocol}://${host}`) is allowed. Behind a TLS proxy set `TRUST_PROXY=true`, otherwise `request.protocol` is `http` and the same-origin check fails. The proxy must also preserve `Host` or send `X-Forwarded-Host` (read only with `TRUST_PROXY=true`); if the app sees an internal host instead, every same-origin request with an `Origin` header gets 403.
 - `Origin` equal to `FRONTEND_ORIGIN` **and** header `X-CSRF-Protection: 1` is allowed. The custom header forces a CORS preflight.
 - Anything else: 403 `csrf_rejected`. The comparison is exact string equality.
 
 Setup for a frontend on another origin:
 
-1. `FRONTEND_ORIGIN=https://app.example.com`: exact origin, no path, no trailing slash (Joi checks it). Empty means same origin only. It is also the only CORS origin (`configureApp` in `src/core/app/configure-app.ts`, read once at boot); with an empty value CORS is off.
+1. `FRONTEND_ORIGIN=https://app.example.com`: exact origin, no path, no trailing slash (Joi checks it), and no default port (`:443` for https, `:80` for http): browsers omit it from `Origin`, so `https://app.example.com:443` never matches. Empty means same origin only. It is also the only CORS origin (`configureApp` in `src/core/app/configure-app.ts`, read once at boot); with an empty value CORS is off.
 2. If the frontend is on a different **site** (not just a different origin of the same site), set `AUTH_COOKIE_CROSS_SITE=true`: both cookies become `SameSite=None; Secure`. There is no automatic detection.
 3. The client sends `credentials: "include"` and the header `X-CSRF-Protection: 1` on every non-safe request (`POST`, `PUT`, `PATCH`, `DELETE`).
 
