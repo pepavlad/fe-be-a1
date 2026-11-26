@@ -25,6 +25,12 @@ import { ConfigService } from '@/core/config/config.service';
             ttl: Number(config.get('REGISTRATION_THROTTLE_TTL')),
             limit: Number(config.get('REGISTRATION_THROTTLE_LIMIT')),
           },
+          // Applied only where a route opts in with ThrottlerGuard (login, refresh, ...).
+          {
+            name: 'auth',
+            ttl: Number(config.get('AUTH_THROTTLE_TTL')),
+            limit: Number(config.get('AUTH_THROTTLE_LIMIT')),
+          },
         ];
       },
     }),

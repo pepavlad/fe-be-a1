@@ -25,7 +25,7 @@ import {
 } from './registration.types';
 
 /** Only the named "registration" throttler (see core/throttler) applies to guarded routes. */
-const REGISTRATION_ONLY = { default: true };
+const REGISTRATION_ONLY = { default: true, auth: true };
 
 @Controller('registration')
 export class RegistrationController {

@@ -1,3 +1,7 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { parse } from 'dotenv';
+
 import { Config } from '@/core/config/config.types';
 import { configValidationSchema } from '@/core/config/config.validation';
 
@@ -17,6 +21,12 @@ const validEnv = {
   SMTP_USER: 'user',
   SMTP_PASSWORD: 'pass',
   MAIL_FROM: 'noreply@example.com',
+  JWT_ACCESS_SECRET: 'a'.repeat(32),
+  JWT_REFRESH_SECRET: 'b'.repeat(32),
+  LOGIN_CHALLENGE_HMAC_KEY: 'c'.repeat(32),
+  JWT_ISSUER: 'mnt',
+  JWT_AUDIENCE: 'mnt-web',
+  LOGIN_LINK_BASE_URL: 'https://app.example.com/confirm-login',
 };
 
 const validate = (overrides: Record<string, unknown> = {}) =>
@@ -83,5 +93,104 @@ describe('configValidationSchema (registration)', () => {
     expect(
       (validate({ TRUST_PROXY: 'true' }).value as Config).TRUST_PROXY,
     ).toBe(true);
+  });
+});
+
+describe('configValidationSchema (auth)', () => {
+  it('applies auth defaults', () => {
+    const result = validate();
+
+    expect(result.error).toBeUndefined();
+    const config = result.value as Config;
+    expect(config.LOGIN_EMAIL_CONFIRMATION_ENABLED).toBe(false);
+    expect(config.LOGIN_EMAIL_CONFIRMATION_METHOD).toBe('otp');
+    expect(config.AUTH_THROTTLE_TTL).toBe(60000);
+    expect(config.AUTH_THROTTLE_LIMIT).toBe(10);
+    expect(config.FRONTEND_ORIGIN).toBe('');
+    expect(config.AUTH_COOKIE_CROSS_SITE).toBe(false);
+  });
+
+  describe.each([
+    'JWT_ACCESS_SECRET',
+    'JWT_REFRESH_SECRET',
+    'LOGIN_CHALLENGE_HMAC_KEY',
+  ])('%s', (key) => {
+    it('is rejected when missing', () => {
+      expect(without(key as keyof typeof validEnv).error?.message).toContain(
+        key,
+      );
+    });
+
+    it('is rejected when empty', () => {
+      expect(validate({ [key]: '' }).error).toBeDefined();
+    });
+
+    it('is rejected at 31 bytes', () => {
+      expect(validate({ [key]: 'z'.repeat(31) }).error).toBeDefined();
+    });
+
+    it('is accepted at 32 bytes', () => {
+      expect(validate({ [key]: 'z'.repeat(32) }).error).toBeUndefined();
+    });
+
+    it('counts bytes, not characters', () => {
+      expect(validate({ [key]: 'я'.repeat(16) }).error).toBeUndefined();
+      expect(validate({ [key]: 'я'.repeat(15) }).error).toBeDefined();
+    });
+  });
+
+  it('rejects equal access and refresh secrets', () => {
+    expect(
+      validate({ JWT_REFRESH_SECRET: validEnv.JWT_ACCESS_SECRET }).error,
+    ).toBeDefined();
+  });
+
+  it('rejects an HMAC key equal to either JWT secret', () => {
+    expect(
+      validate({ LOGIN_CHALLENGE_HMAC_KEY: validEnv.JWT_ACCESS_SECRET }).error,
+    ).toBeDefined();
+    expect(
+      validate({ LOGIN_CHALLENGE_HMAC_KEY: validEnv.JWT_REFRESH_SECRET }).error,
+    ).toBeDefined();
+  });
+
+  it.each(['JWT_ISSUER', 'JWT_AUDIENCE', 'LOGIN_LINK_BASE_URL'])(
+    'requires non-empty %s',
+    (key) => {
+      expect(without(key as keyof typeof validEnv).error).toBeDefined();
+      expect(validate({ [key]: '' }).error).toBeDefined();
+    },
+  );
+
+  it('rejects unknown LOGIN_EMAIL_CONFIRMATION_METHOD', () => {
+    expect(
+      validate({ LOGIN_EMAIL_CONFIRMATION_METHOD: 'sms' }).error,
+    ).toBeDefined();
+  });
+
+  it('accepts an exact FRONTEND_ORIGIN', () => {
+    expect(
+      validate({ FRONTEND_ORIGIN: 'https://app.example:8443' }).error,
+    ).toBeUndefined();
+  });
+
+  it.each(['https://app.example/', 'https://app.example/app', '*'])(
+    'rejects FRONTEND_ORIGIN %s',
+    (value) => {
+      expect(validate({ FRONTEND_ORIGIN: value }).error).toBeDefined();
+    },
+  );
+
+  it('rejects the copied .env.example (secrets are empty)', () => {
+    const env = parse(
+      readFileSync(join(__dirname, '../../../../.env.example')),
+    );
+    const { error } = configValidationSchema.validate(env, {
+      abortEarly: false,
+    });
+
+    expect(error?.message).toContain('JWT_ACCESS_SECRET');
+    expect(error?.message).toContain('JWT_REFRESH_SECRET');
+    expect(error?.message).toContain('LOGIN_CHALLENGE_HMAC_KEY');
   });
 });

@@ -2,6 +2,19 @@ import Joi from 'joi';
 
 import { Config } from './config.types';
 
+const MIN_SECRET_BYTES = 32;
+
+const secret = () =>
+  Joi.string()
+    .required()
+    .custom((value: string, helpers) =>
+      Buffer.byteLength(value, 'utf8') < MIN_SECRET_BYTES
+        ? helpers.message({
+            custom: `"{{#label}}" must be at least ${MIN_SECRET_BYTES} bytes`,
+          })
+        : value,
+    );
+
 export const configValidationSchema = Joi.object<Config>({
   PORT: Joi.number().port().required(),
   NODE_ENV: Joi.string().valid('development', 'production').required(),
@@ -43,6 +56,42 @@ export const configValidationSchema = Joi.object<Config>({
    */
   CONFIRMATION_HMAC_SECRET: Joi.string().min(32).required(),
   CONFIRMATION_LINK_BASE_URL: Joi.string().uri().required(),
+
+  /**
+   * Login, JWT and auth options
+   */
+  LOGIN_EMAIL_CONFIRMATION_ENABLED: Joi.boolean().optional().default(false),
+  LOGIN_EMAIL_CONFIRMATION_METHOD: Joi.string()
+    .valid('otp', 'magic_link')
+    .optional()
+    .default('otp'),
+  JWT_ACCESS_SECRET: secret(),
+  JWT_REFRESH_SECRET: secret().invalid(Joi.ref('JWT_ACCESS_SECRET')),
+  LOGIN_CHALLENGE_HMAC_KEY: secret().invalid(
+    Joi.ref('JWT_ACCESS_SECRET'),
+    Joi.ref('JWT_REFRESH_SECRET'),
+  ),
+  JWT_ISSUER: Joi.string().required(),
+  JWT_AUDIENCE: Joi.string().required(),
+  LOGIN_LINK_BASE_URL: Joi.string().uri().required(),
+  AUTH_THROTTLE_TTL: Joi.number().optional().default(60000),
+  AUTH_THROTTLE_LIMIT: Joi.number().optional().default(10),
+  FRONTEND_ORIGIN: Joi.string()
+    .allow('')
+    .optional()
+    .default('')
+    .custom((value: string, helpers) => {
+      if (value === '') return value;
+      try {
+        if (new URL(value).origin === value) return value;
+      } catch {
+        // fall through to the error below
+      }
+      return helpers.message({
+        custom: '"{{#label}}" must be an exact origin like https://app.example',
+      });
+    }),
+  AUTH_COOKIE_CROSS_SITE: Joi.boolean().optional().default(false),
 
   /**
    * SMTP options

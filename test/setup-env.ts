@@ -17,6 +17,12 @@ const defaults: Record<string, string> = {
   POSTGRES_DB: 'mnt_test',
   CONFIRMATION_HMAC_SECRET: 'e2e-hmac-secret-e2e-hmac-secret-e2e',
   CONFIRMATION_LINK_BASE_URL: 'http://localhost:4200/confirm-registration',
+  JWT_ACCESS_SECRET: 'e2e-jwt-access-secret-e2e-jwt-access-secret',
+  JWT_REFRESH_SECRET: 'e2e-jwt-refresh-secret-e2e-jwt-refresh-secret',
+  LOGIN_CHALLENGE_HMAC_KEY: 'e2e-login-challenge-key-e2e-login-challenge-key',
+  JWT_ISSUER: 'mnt-e2e',
+  JWT_AUDIENCE: 'mnt-e2e-web',
+  LOGIN_LINK_BASE_URL: 'http://localhost:4200/confirm-login',
   SMTP_HOST: 'localhost',
   SMTP_PORT: '1025',
   MAIL_FROM: 'noreply@example.com',
@@ -42,5 +48,7 @@ process.env.NODE_ENV = 'development';
 // Parallel-request tests must not trip the per-IP limit; limiting itself is
 // covered by registration.controller.spec.ts.
 process.env.REGISTRATION_THROTTLE_LIMIT = '1000';
+process.env.AUTH_THROTTLE_LIMIT = '1000';
+process.env.LOGIN_EMAIL_CONFIRMATION_ENABLED = 'false';
 process.env.REGISTRATION_CONFIRMATION_ENABLED = 'false';
 process.env.HEALTH_CHECK_ENABLED = 'false';

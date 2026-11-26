@@ -38,6 +38,25 @@ export interface Config {
   CONFIRMATION_LINK_BASE_URL: string;
 
   /**
+   * Login, JWT and auth options
+   */
+  LOGIN_EMAIL_CONFIRMATION_ENABLED?: boolean;
+  LOGIN_EMAIL_CONFIRMATION_METHOD?: 'otp' | 'magic_link';
+  LOGIN_CHALLENGE_HMAC_KEY: string;
+  JWT_ACCESS_SECRET: string;
+  JWT_REFRESH_SECRET: string;
+  JWT_ISSUER: string;
+  JWT_AUDIENCE: string;
+  LOGIN_LINK_BASE_URL: string;
+  AUTH_THROTTLE_TTL?: number;
+  AUTH_THROTTLE_LIMIT?: number;
+  /**
+   * Exact trusted frontend origin (no path, no trailing slash); empty = same origin only
+   */
+  FRONTEND_ORIGIN?: string;
+  AUTH_COOKIE_CROSS_SITE?: boolean;
+
+  /**
    * SMTP options
    */
   SMTP_HOST: string;

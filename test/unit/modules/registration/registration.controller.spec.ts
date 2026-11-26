@@ -6,6 +6,8 @@ import {
 import { Test } from '@nestjs/testing';
 import { ThrottlerModule } from '@nestjs/throttler';
 
+const SKIP = 'THROTTLER:SKIP';
+
 import { validationPipeOptions } from '@/core/app/validation';
 
 import { RegistrationController } from '@/modules/registration/registration.controller';
@@ -336,5 +338,20 @@ describe('RegistrationController (HTTP, mocked service)', () => {
 
       expect(statuses).toEqual([202, 202, 202, 429]);
     });
+  });
+
+  describe('throttler isolation', () => {
+    it.each(['register', 'resend'] as const)(
+      '%s skips the default and auth throttlers',
+      (method) => {
+        const handler = RegistrationController.prototype[method];
+
+        expect(Reflect.getMetadata(`${SKIP}default`, handler)).toBe(true);
+        expect(Reflect.getMetadata(`${SKIP}auth`, handler)).toBe(true);
+        expect(Reflect.getMetadata(`${SKIP}registration`, handler)).not.toBe(
+          true,
+        );
+      },
+    );
   });
 });
