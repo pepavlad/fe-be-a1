@@ -51,7 +51,9 @@ export class TokenService {
     }
 
     const nowSeconds = Math.floor(Date.now() / MS_PER_SECOND);
+    // jwt.verify checks exp only when present; a token without it would never expire.
     if (
+      typeof payload.exp !== 'number' ||
       typeof payload.iat !== 'number' ||
       payload.iat > nowSeconds + CLOCK_TOLERANCE_SECONDS ||
       payload.token_use !== kind ||

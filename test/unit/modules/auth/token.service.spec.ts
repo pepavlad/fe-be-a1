@@ -158,6 +158,12 @@ describe('TokenService', () => {
     expect(() => service.verify('access', t)).toThrow(InvalidSessionError);
   });
 
+  it('rejects a token without exp, even with the right secret', () => {
+    const t = sign({ token_use: 'access' });
+    expect(jwt.decode(t)).not.toHaveProperty('exp');
+    expect(() => service.verify('access', t)).toThrow(InvalidSessionError);
+  });
+
   it('rejects empty and missing sub', () => {
     const raw = (payload: object) =>
       jwt.sign({ token_use: 'access', ...payload }, ACCESS, {
