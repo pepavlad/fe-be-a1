@@ -33,6 +33,8 @@ Error bodies are `{ statusCode, code, message, ...extra }`.
 | 503    | `mail_unavailable`     | the email could not be sent; the attempt stays and can be resent                                                                                      |
 | 503    | `service_unavailable`  | any unexpected error (DB down, signing failure), in auth routes and in `AccessTokenGuard`                                                             |
 
+**Codes differ from registration on purpose (for now).** Auth codes are lower_snake because the auth spec (§1.4) fixed them that way (`invalid_credentials`, `invalid_session`, `csrf_rejected`), and the rest follow it. Registration uses UPPER_SNAKE and answers an exhausted code as `400 ATTEMPTS_EXHAUSTED`, where auth answers `429 attempts_exhausted`. Neither is changed until the owner decides on one convention; a client must not assume they match.
+
 Unexpected errors are never a 401: a DB outage during `refresh` or a guarded request is a 503, so a client does not drop a good session. Only the error message is logged, never the stack or the object. `AccessTokenGuard` logs the same way.
 
 ## Tokens and cookies

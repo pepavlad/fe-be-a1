@@ -27,6 +27,8 @@ All error bodies are `{ statusCode, code, message }`.
 | 429    | _(throttler)_          | per-IP rate limit on register / resend                                                                   |
 | 503    | `MAIL_UNAVAILABLE`     | the email could not be sent; the pending user stays and can resend                                       |
 
+**Codes differ from auth on purpose (for now).** Registration codes are UPPER_SNAKE and an exhausted code is `400 ATTEMPTS_EXHAUSTED`; auth codes are lower_snake and the same case is `429 attempts_exhausted`. The auth spec (§1.4) fixed lower_snake codes for auth, and registration predates it. Neither is changed until the owner decides on one convention; a client must not assume they match.
+
 ## Rules worth knowing
 
 - **Email** is trimmed and lowercased before compare/store (`normalizeEmail` in `src/modules/users/utils/normalize-email.ts`, shared with auth). `user+tag@example.com` is a different address.
