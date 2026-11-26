@@ -89,7 +89,7 @@ RBAC is not built yet. It gets the verified user id only; the JWT carries no rol
 
 - Protect a route with `@UseGuards(AccessTokenGuard)` and read the user with `@CurrentUserId()` (it returns `request.userId`).
 - `AuthModule` exports `AccessTokenGuard` and `AuthService` (the guard depends on it). A module that uses the guard does `imports: [AuthModule]`.
-- RBAC should be a second guard that runs after `AccessTokenGuard`, takes `request.userId`, and checks roles from its own tables. Auth depends on RBAC never.
+- RBAC should be a second guard that runs after `AccessTokenGuard`, takes `request.userId`, and checks roles from its own tables. Auth never depends on RBAC.
 
 ## Layout
 
