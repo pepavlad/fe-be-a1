@@ -20,18 +20,18 @@ Tokens, the OTP and the link secret are never in a response body, a JS-readable 
 
 Error bodies are `{ statusCode, code, message, ...extra }`.
 
-| Status | `code`                 | When                                                                                                                                                 |
-| ------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | _(validation)_         | Nest's default body: bad email, empty password, malformed `attemptId`, confirm body with both or neither of `{attemptId, code}` / `{token}`          |
-| 400    | `invalid_confirmation` | unknown / consumed / expired attempt or token, wrong code, body shape that does not match the attempt's method (no counter change)                   |
-| 401    | `invalid_credentials`  | login and confirm/resend user check. Same code, text and shape for unknown email, wrong password, `pending`, `blocked`, `deleting`, `deleted`        |
-| 401    | `invalid_session`      | every access / refresh failure (missing cookie, bad signature, wrong `token_use`, expired, unknown or non-active user); the reason is never revealed |
-| 403    | `csrf_rejected`        | see CSRF below                                                                                                                                       |
-| 429    | `attempts_exhausted`   | the 5 code tries are used up                                                                                                                         |
-| 429    | `resend_too_soon`      | resend, or a new login while an attempt is younger than 60 s; `Retry-After` header and `retryAfterSeconds` say how long                              |
-| 429    | _(throttler)_          | per-IP rate limit; sent as Nest's default `{ statusCode, message }`                                                                                  |
-| 503    | `mail_unavailable`     | the email could not be sent; the attempt stays and can be resent                                                                                     |
-| 503    | `service_unavailable`  | any unexpected error (DB down, signing failure), in auth routes and in `AccessTokenGuard`                                                            |
+| Status | `code`                 | When                                                                                                                                                  |
+| ------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | _(validation)_         | Nest's default body: bad email, empty password, malformed `attemptId`, confirm body with both or neither of `{attemptId, code}` / `{token}`           |
+| 400    | `invalid_confirmation` | unknown / consumed / expired attempt or token, wrong code, body shape that does not match the attempt's method (no counter change)                    |
+| 401    | `invalid_credentials`  | login and confirm/resend user check. Same code, text and shape for unknown email, wrong password, `pending`, `blocked`, `deleting`, `deleted`         |
+| 401    | `invalid_session`      | every access / refresh failure (missing cookie, bad signature, wrong `token_use`, expired, unknown or non-active user); the reason is never revealed  |
+| 403    | `csrf_rejected`        | see CSRF below                                                                                                                                        |
+| 429    | `attempts_exhausted`   | the 5 code tries are used up                                                                                                                          |
+| 429    | `resend_too_soon`      | resend within 60 s, or a new login within 60 s of the user's latest attempt (even a consumed one); `Retry-After` and `retryAfterSeconds` say how long |
+| 429    | _(throttler)_          | per-IP rate limit; sent as Nest's default `{ statusCode, message }`                                                                                   |
+| 503    | `mail_unavailable`     | the email could not be sent; the attempt stays and can be resent                                                                                      |
+| 503    | `service_unavailable`  | any unexpected error (DB down, signing failure), in auth routes and in `AccessTokenGuard`                                                             |
 
 Unexpected errors are never a 401: a DB outage during `refresh` or a guarded request is a 503, so a client does not drop a good session. Only the error message is logged, never the stack or the object. `AccessTokenGuard` logs the same way.
 
@@ -49,7 +49,7 @@ Unexpected errors are never a 401: a DB outage during `refresh` or a guarded req
 - **Password** at login is any non-empty string, not trimmed. More than 72 UTF-8 bytes is answered as a wrong password (401, after a dummy bcrypt compare), because bcrypt would silently compare only the first 72 bytes.
 - **The flag only affects new logins.** `LOGIN_EMAIL_CONFIRMATION_ENABLED` / `_METHOD` are read when an attempt is created. An existing attempt keeps its method and can still be confirmed or resent after the flag is switched off or the method changes.
 - **OTP**: 6 digits, 5 tries; the 5th can still succeed, the 5th wrong one burns the attempt. **Magic link**: 32 random bytes (base64url, 43 chars), one-time; a wrong link token does not count as a try. TTL 600 s counted from `last_sent_at`; resend pause 60 s from `last_sent_at`. Secrets are compared in constant time.
-- **One open attempt per user.** A new login replaces the open one (after the 60 s pause). Resend replaces the secret, restarts the TTL, zeroes the counter and keeps the `attemptId`; it also works on an expired attempt. A consumed attempt (confirmed, replaced, exhausted, user inactive) cannot be resent.
+- **One open attempt per user.** A new login replaces the open one. **Login pause:** a new challenge starts only 60 s after the `last_sent_at` of the user's latest attempt, whatever its `consumed_reason` (open, confirmed, replaced, exhausted, user inactive); otherwise 429 `resend_too_soon`. So 5 wrong codes cannot be followed at once by a fresh attempt with 5 more tries: per account, guessing is held to 5 codes per 60 s, on top of the per-IP throttle. The pause is checked once without a lock (so a login flood does not queue on the row lock) and again under the user row lock. Resend replaces the secret, restarts the TTL, zeroes the counter and keeps the `attemptId`; it also works on an expired attempt. A consumed attempt (confirmed, replaced, exhausted, user inactive) cannot be resent.
 - **Locking.** Lock order is always the user row, then the attempt row, so parallel logins, confirms and resends serialize per user and parallel wrong codes cannot exceed 5 tries. The partial unique index on `login_attempts` (`consumed_reason IS NULL`) is only a backstop; the user row lock is the primary serialization. The attempt is committed before SMTP; mail is sent after the commit.
 - **Resend / confirm for a non-active user** consumes the attempt as `user_inactive` and answers 401 `invalid_credentials`.
 - `UserStatus` has `blocked`, `deleting`, `deleted` (column is `varchar(16)`, no migration). Nothing sets them yet.

@@ -197,6 +197,83 @@ describe('LoginChallengeService', () => {
       expect(f.mailer.send).not.toHaveBeenCalled();
     });
 
+    describe('pause measured from the latest attempt, whatever its consumed_reason', () => {
+      /** Only a lookup not filtered to open attempts sees the exhausted one. */
+      function arrangeExhausted(f: Fixture, sentSecondsAgo: number) {
+        const exhausted = openAttempt({
+          lastSentAt: ago(sentSecondsAgo),
+          attempts: 5,
+          consumedReason: ConsumedReason.AttemptsExhausted,
+          consumedAt: ago(1),
+        });
+        f.users.findByIdForUpdate.mockResolvedValue(USER);
+        f.attempts.findOne.mockImplementation(
+          (arg: { where: Record<string, unknown> }) =>
+            Promise.resolve('consumedReason' in arg.where ? null : exhausted),
+        );
+      }
+
+      it('an attempt exhausted 10 s after sending refuses a new start with 50 s left', async () => {
+        const f = createAuthFixture();
+        arrangeExhausted(f, 10);
+
+        const error = await rejection(f.challenge.start(USER));
+
+        expect(error).toBeInstanceOf(ResendTooSoonError);
+        expect((error as ResendTooSoonError).retryAfterSeconds).toBe(50);
+        expect(f.attempts.save).not.toHaveBeenCalled();
+        expect(f.attempts.update).not.toHaveBeenCalled();
+        expect(f.mailer.send).not.toHaveBeenCalled();
+      });
+
+      it('an attempt exhausted 60 s after sending lets a new start through', async () => {
+        const f = createAuthFixture();
+        arrangeExhausted(f, 60);
+
+        const body = await f.challenge.start(USER);
+
+        expect(body.confirmationRequired).toBe(true);
+        expect(f.attempts.save).toHaveBeenCalledTimes(1);
+        expect(f.attempts.update).not.toHaveBeenCalled();
+        expect(f.mailer.send).toHaveBeenCalledTimes(1);
+      });
+
+      it('looks the latest attempt up by user only, newest last_sent_at first', async () => {
+        const f = createAuthFixture();
+        arrange(f);
+
+        await f.challenge.start(USER);
+
+        const latestLookups = f.attempts.findOne.mock.calls
+          .map((c) => (c as unknown[])[0])
+          .filter((arg) => !(arg as { lock?: unknown }).lock);
+        expect(latestLookups).toEqual([
+          { where: { userId: USER.id }, order: { lastSentAt: 'DESC' } },
+          { where: { userId: USER.id }, order: { lastSentAt: 'DESC' } },
+        ]);
+      });
+
+      it('re-checks the latest attempt under the user lock', async () => {
+        const f = createAuthFixture();
+        f.users.findByIdForUpdate.mockResolvedValue(USER);
+        f.attempts.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(
+          openAttempt({
+            lastSentAt: ago(10),
+            consumedReason: ConsumedReason.AttemptsExhausted,
+          }),
+        );
+
+        const error = await rejection(f.challenge.start(USER));
+
+        expect(error).toBeInstanceOf(ResendTooSoonError);
+        expect((error as ResendTooSoonError).retryAfterSeconds).toBe(50);
+        expect(
+          f.users.findByIdForUpdate.mock.invocationCallOrder[0],
+        ).toBeLessThan(f.attempts.findOne.mock.invocationCallOrder[1]);
+        expect(f.attempts.save).not.toHaveBeenCalled();
+      });
+    });
+
     it('answers invalid_credentials when the locked user is blocked', async () => {
       const f = createAuthFixture();
       f.users.findByIdForUpdate.mockResolvedValue({

@@ -84,11 +84,9 @@ export class LoginChallengeService {
   /** Opens a new challenge for an already authenticated active user. */
   async start(user: UserRecord): Promise<ChallengeBody> {
     // Cheap pre-check without a lock: a flood of logins never queues on the row lock.
-    const current = await this.attempts.findOne({
-      where: { userId: user.id, consumedReason: IsNull() },
-    });
-    if (current) {
-      this.assertPauseOver(current, new Date());
+    const latest = await this.findLatest(user.id);
+    if (latest) {
+      this.assertPauseOver(latest, new Date());
     }
 
     const delivery = await this.open(user.id);
@@ -230,13 +228,18 @@ export class LoginChallengeService {
       throw new InvalidCredentialsError();
     }
 
+    // The user row lock serializes this re-check, so the latest attempt needs no lock.
+    const now = new Date();
+    const latest = await this.findLatest(userId);
+    if (latest) {
+      this.assertPauseOver(latest, now);
+    }
+
     const open = await this.attempts.findOne({
       where: { userId, consumedReason: IsNull() },
       lock: { mode: 'pessimistic_write' },
     });
-    const now = new Date();
     if (open) {
-      this.assertPauseOver(open, now);
       await this.attempts.update(open.id, {
         consumedReason: ConsumedReason.Replaced,
         consumedAt: now,
@@ -315,6 +318,18 @@ export class LoginChallengeService {
         plain: issued.plain,
       },
     };
+  }
+
+  /**
+   * The user's most recently sent attempt, whatever its consumed_reason. The
+   * login pause is measured from it, so an exhausted or confirmed attempt
+   * still holds off a new one: 5 wrong codes cannot be followed at once by 5 more.
+   */
+  private findLatest(userId: string): Promise<LoginAttempt | null> {
+    return this.attempts.findOne({
+      where: { userId },
+      order: { lastSentAt: 'DESC' },
+    });
   }
 
   private assertPauseOver(attempt: LoginAttempt, now: Date): void {

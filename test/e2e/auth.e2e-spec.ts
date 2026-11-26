@@ -424,6 +424,31 @@ describe('Auth (e2e, real Postgres)', () => {
       expect((await attemptRows())[0].attempts).toBe(5);
     });
 
+    it('a login right after 5 wrong codes is 429 resend_too_soon, no mail; 60 s later it is 202', async () => {
+      const { attemptId, code } = await startOtp();
+      for (let i = 0; i < 5; i++) {
+        await confirmOtp(attemptId, wrongCode(code));
+      }
+      expect((await attemptRows())[0].consumed_reason).toBe(
+        'attempts_exhausted',
+      );
+
+      const again = await login();
+
+      expect(again.statusCode).toBe(429);
+      expect(again.json()).toMatchObject({ code: 'resend_too_soon' });
+      expect(Number(again.headers['retry-after'])).toBeGreaterThan(0);
+      expect(mails).toHaveLength(1);
+      expect(await attemptRows()).toHaveLength(1);
+
+      await shiftLastSent();
+      const later = await login();
+
+      expect(later.statusCode).toBe(202);
+      expect(mails).toHaveLength(2);
+      expect(await attemptRows()).toHaveLength(2);
+    });
+
     it('the 5th try is still checked', async () => {
       const { attemptId, code } = await startOtp();
       for (let i = 0; i < 4; i++) {
