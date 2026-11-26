@@ -1,0 +1,36 @@
+import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import type { FastifyRequest } from 'fastify';
+
+import { AuthConfig } from '../auth.config';
+import { CSRF_HEADER } from '../auth.constants';
+import { CsrfRejectedError } from '../auth.errors';
+
+/**
+ * Origin check for POST. No Origin (non-browser client) is allowed. Otherwise
+ * the Origin must be this server's own origin, or the configured frontend
+ * origin together with the custom header (which forces a CORS preflight).
+ * Comparison is exact string equality.
+ */
+@Injectable()
+export class CsrfGuard implements CanActivate {
+  constructor(private readonly config: AuthConfig) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    const req = context.switchToHttp().getRequest<FastifyRequest>();
+    if (req.method !== 'POST') return true;
+
+    const origin = req.headers.origin;
+    if (origin === undefined) return true;
+    if (origin === `${req.protocol}://${req.host}`) return true;
+
+    const trusted = this.config.frontendOrigin;
+    if (
+      trusted !== null &&
+      origin === trusted &&
+      req.headers[CSRF_HEADER] === '1'
+    ) {
+      return true;
+    }
+    throw new CsrfRejectedError();
+  }
+}
