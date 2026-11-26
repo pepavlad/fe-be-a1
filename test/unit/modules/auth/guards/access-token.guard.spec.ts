@@ -1,5 +1,5 @@
 import type { ExecutionContext } from '@nestjs/common';
-import { HttpException } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 
 import { InvalidSessionError } from '@/modules/auth/auth.errors';
 import { AccessTokenGuard } from '@/modules/auth/guards/access-token.guard';
@@ -27,6 +27,12 @@ async function failure(p: Promise<unknown>): Promise<HttpException> {
 }
 
 describe('AccessTokenGuard', () => {
+  let logSpy: jest.SpyInstance;
+  beforeEach(() => {
+    logSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+  });
+  afterEach(() => logSpy.mockRestore());
+
   it('sets req.userId from the access cookie', async () => {
     const { guard, ctx, request, authenticate } = setup(
       jest.fn().mockResolvedValue('user-1'),
@@ -42,6 +48,7 @@ describe('AccessTokenGuard', () => {
     );
     const e = await failure(guard.canActivate(ctx));
     expect(e.getStatus()).toBe(401);
+    expect(logSpy).not.toHaveBeenCalled();
   });
 
   it('maps a non-HTTP error to 503 service_unavailable', async () => {
@@ -51,5 +58,6 @@ describe('AccessTokenGuard', () => {
     const e = await failure(guard.canActivate(ctx));
     expect(e.getStatus()).toBe(503);
     expect(e.getResponse()).toMatchObject({ code: 'service_unavailable' });
+    expect(logSpy).toHaveBeenCalledWith('db down');
   });
 });

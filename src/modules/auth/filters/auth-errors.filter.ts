@@ -24,7 +24,14 @@ export class AuthErrorsFilter implements ExceptionFilter {
       if (exception instanceof ResendTooSoonError) {
         void reply.header('Retry-After', String(exception.retryAfterSeconds));
       }
-      void reply.status(exception.getStatus()).send(exception.getResponse());
+      const status = exception.getStatus();
+      const res = exception.getResponse();
+      // Same as Nest's BaseExceptionFilter: string responses become JSON.
+      void reply
+        .status(status)
+        .send(
+          typeof res === 'object' ? res : { statusCode: status, message: res },
+        );
       return;
     }
 

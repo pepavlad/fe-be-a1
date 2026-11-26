@@ -1,5 +1,7 @@
 import type { ArgumentsHost } from '@nestjs/common';
-import { Logger } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
+
+import { ThrottlerException } from '@nestjs/throttler';
 
 import { ResendTooSoonError } from '@/modules/auth/auth.errors';
 import { AuthErrorsFilter } from '@/modules/auth/filters/auth-errors.filter';
@@ -47,5 +49,27 @@ describe('AuthErrorsFilter', () => {
     const { host, filter } = setup();
     filter.catch({ secret: 'x' }, host);
     expect(logSpy).toHaveBeenCalledWith('Unknown error');
+  });
+
+  it('wraps a string response (throttler 429) as JSON', () => {
+    const { reply, host, filter } = setup();
+    const err = new ThrottlerException();
+    filter.catch(err, host);
+    expect(reply.status).toHaveBeenCalledWith(429);
+    expect(reply.send).toHaveBeenCalledWith({
+      statusCode: 429,
+      message: err.getResponse(),
+    });
+    expect(reply.header).not.toHaveBeenCalled();
+  });
+
+  it('sends no Retry-After for other HttpExceptions', () => {
+    const { reply, host, filter } = setup();
+    filter.catch(new HttpException('nope', 418), host);
+    expect(reply.header).not.toHaveBeenCalled();
+    expect(reply.send).toHaveBeenCalledWith({
+      statusCode: 418,
+      message: 'nope',
+    });
   });
 });
