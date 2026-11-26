@@ -1,4 +1,4 @@
-import { HttpException } from '@nestjs/common';
+import { HttpException, Logger } from '@nestjs/common';
 import { IsNull } from 'typeorm';
 
 import { createAuthFixture, sentMail } from '../../../utils/auth.fixture';
@@ -67,8 +67,23 @@ function lockedFindOneCalls(f: Fixture) {
 describe('LoginChallengeService', () => {
   beforeEach(() => {
     jest.useFakeTimers().setSystemTime(NOW);
+    logError = jest.spyOn(Logger.prototype, 'error').mockImplementation();
   });
+  let logError: jest.SpyInstance;
+
+  /** The one logged line, which must carry the failure message but never the secret. */
+  function expectLoggedWithoutSecret(f: Fixture): void {
+    const secret = otpFrom(sentMail(f).text);
+    const logged = logError.mock.calls
+      .map((c) => String((c as unknown[])[0]))
+      .join('\n');
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logged).toContain('smtp down');
+    expect(logged).not.toContain(secret);
+  }
+
   afterEach(() => {
+    logError.mockRestore();
     jest.useRealTimers();
   });
 
@@ -240,6 +255,7 @@ describe('LoginChallengeService', () => {
       const json = JSON.stringify(error.getResponse());
       expect(json).not.toContain(String(saved.secretHash));
       expect(json).not.toMatch(/\b\d{6}\b/);
+      expectLoggedWithoutSecret(f);
     });
   });
 
@@ -400,6 +416,7 @@ describe('LoginChallengeService', () => {
       expect(error).toBeInstanceOf(MailUnavailableError);
       expect(f.attempts.update).toHaveBeenCalledTimes(1);
       expect(error.getResponse()).not.toHaveProperty('attemptId');
+      expectLoggedWithoutSecret(f);
     });
 
     it('locks the user row before the attempt row', async () => {
