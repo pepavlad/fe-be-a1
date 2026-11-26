@@ -69,7 +69,7 @@ Rules for a non-safe method:
 
 Setup for a frontend on another origin:
 
-1. `FRONTEND_ORIGIN=https://app.example.com`: exact origin, no path, no trailing slash (Joi checks it). Empty means same origin only. It is also the only CORS origin (`main.ts`); with an empty value CORS is off.
+1. `FRONTEND_ORIGIN=https://app.example.com`: exact origin, no path, no trailing slash (Joi checks it). Empty means same origin only. It is also the only CORS origin (`configureApp` in `src/core/app/configure-app.ts`, read once at boot); with an empty value CORS is off.
 2. If the frontend is on a different **site** (not just a different origin of the same site), set `AUTH_COOKIE_CROSS_SITE=true`: both cookies become `SameSite=None; Secure`. There is no automatic detection.
 3. The client sends `credentials: "include"` and the header `X-CSRF-Protection: 1` on every non-safe request (`POST`, `PUT`, `PATCH`, `DELETE`).
 
@@ -77,7 +77,7 @@ Setup for a frontend on another origin:
 
 ### Empty body
 
-`logout` and `refresh` take no body, but browsers and clients often send `Content-Type: application/json` with an empty one. `src/core/app/json-body.ts` (`acceptEmptyJsonBody`) lets that through as `body === undefined` instead of Fastify's `FST_ERR_CTP_EMPTY_JSON_BODY`, so logout is always 204. Non-empty bodies keep Fastify's default parser. Nest installs its JSON parser in `app.init()`, so the helper is registered **after** `app.init()` in `main.ts` (and in `test/utils/e2e-app.ts`).
+`logout` and `refresh` take no body, but browsers and clients often send `Content-Type: application/json` with an empty one. `src/core/app/json-body.ts` (`acceptEmptyJsonBody`) lets that through as `body === undefined` instead of Fastify's `FST_ERR_CTP_EMPTY_JSON_BODY`, so logout is always 204. Non-empty bodies keep Fastify's default parser. Nest installs its JSON parser in `app.init()`, so the helper is registered **after** `app.init()` by `configureApp` (`src/core/app/configure-app.ts`), which both `main.ts` and `test/utils/e2e-app.ts` use.
 
 ## Config
 

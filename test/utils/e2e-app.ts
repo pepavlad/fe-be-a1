@@ -1,9 +1,9 @@
 /**
- * Shared bootstrap for the e2e suites: the app is built like main.ts builds it
- * (validation pipe, cookies, JSON body parser), against real Postgres.
+ * Shared bootstrap for the e2e suites: the app is built by the same
+ * `configureApp` as main.ts (compression, validation pipe, CORS, cookies, JSON
+ * body parser) with the same adapter options, against real Postgres.
  */
-import fastifyCookie from '@fastify/cookie';
-import { Logger, Type, ValidationPipe } from '@nestjs/common';
+import { Logger, Type } from '@nestjs/common';
 import {
   FastifyAdapter,
   NestFastifyApplication,
@@ -16,8 +16,7 @@ import {
 } from 'typeorm-transactional';
 
 import { AppModule } from '@/core/app/app.module';
-import { acceptEmptyJsonBody } from '@/core/app/json-body';
-import { validationPipeOptions } from '@/core/app/validation';
+import { configureApp, fastifyAdapterOptions } from '@/core/app/configure-app';
 import { ConfigService } from '@/core/config/config.service';
 import { Config } from '@/core/config/config.types';
 import { MailService } from '@/modules/mail/mail.service';
@@ -27,6 +26,11 @@ export interface E2eAppOptions {
   mailer: { send(message: { to: string; text: string }): Promise<void> };
   /** Extra modules next to AppModule (e.g. a test-only controller). */
   extraImports?: Type[];
+  /**
+   * Config seen only while the app is configured (CORS origin, cookie secret),
+   * which `configureApp` reads once. Removed again before this returns.
+   */
+  bootConfig?: Record<string, string>;
 }
 
 export interface E2eApp {
@@ -38,6 +42,7 @@ export interface E2eApp {
 export async function createE2eApp({
   mailer,
   extraImports = [],
+  bootConfig = {},
 }: E2eAppOptions): Promise<E2eApp> {
   // Same as main.ts: must run before the application (and its DataSource) is created.
   initializeTransactionalContext({ storageDriver: StorageDriver.AUTO });
@@ -50,13 +55,15 @@ export async function createE2eApp({
     .compile();
 
   const app = moduleRef.createNestApplication<NestFastifyApplication>(
-    new FastifyAdapter(),
+    new FastifyAdapter(fastifyAdapterOptions()),
   );
-  app.useGlobalPipes(new ValidationPipe(validationPipeOptions));
   const config = app.get(ConfigService);
-  await app.register(fastifyCookie, { secret: config.get('COOKIE_SECRET') });
-  await app.init();
-  acceptEmptyJsonBody(app.getHttpAdapter().getInstance());
+  const bootSpy = installConfigOverrides(config, () => bootConfig);
+  try {
+    await configureApp(app, config);
+  } finally {
+    bootSpy.mockRestore();
+  }
   await app.getHttpAdapter().getInstance().ready();
 
   const dataSource = app.get(DataSource);
@@ -79,10 +86,10 @@ export function truncateAll(dataSource: DataSource): Promise<unknown> {
 export function installConfigOverrides(
   config: ConfigService,
   overrides: () => Record<string, unknown>,
-): void {
+): jest.SpyInstance {
   const realGet = config.get.bind(config) as (key: keyof Config) => string;
 
-  jest.spyOn(config, 'get').mockImplementation((key) => {
+  return jest.spyOn(config, 'get').mockImplementation((key) => {
     const current = overrides();
     return key in current ? (current[key] as string) : realGet(key);
   });

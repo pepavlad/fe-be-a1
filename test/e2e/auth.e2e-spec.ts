@@ -83,6 +83,8 @@ const REFRESH_ATTRS = [
 ];
 const CLAIMS = ['aud', 'exp', 'iat', 'iss', 'sub', 'token_use'];
 const UNUSED_UUID = '3f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b11';
+/** CORS origin of this suite's app; CsrfGuard still sees FRONTEND_ORIGIN unset unless a test overrides it. */
+const BOOT_FRONTEND_ORIGIN = 'https://app.example.com';
 
 function setCookieLines(res: InjectResponse): string[] {
   const header = res.headers['set-cookie'];
@@ -149,6 +151,7 @@ describe('Auth (e2e, real Postgres)', () => {
     ({ app, dataSource, config } = await createE2eApp({
       mailer: fakeMailer,
       extraImports: [ProtectedModule],
+      bootConfig: { FRONTEND_ORIGIN: BOOT_FRONTEND_ORIGIN },
     }));
     post = jsonPost(app);
     installConfigOverrides(config, overrides);
@@ -829,6 +832,42 @@ describe('Auth (e2e, real Postgres)', () => {
       expect(without.statusCode).toBe(403);
       expect(without.json()).toMatchObject({ code: 'csrf_rejected' });
       expect(withHeader.statusCode).toBe(204);
+    });
+  });
+
+  describe('cors (configured by configureApp, as in main.ts)', () => {
+    const preflight = (origin: string) =>
+      app.inject({
+        method: 'OPTIONS',
+        url: '/auth/login',
+        headers: {
+          origin,
+          'access-control-request-method': 'POST',
+          'access-control-request-headers': 'content-type,x-csrf-protection',
+        },
+      });
+
+    it('a preflight from FRONTEND_ORIGIN allows it with credentials and X-CSRF-Protection', async () => {
+      const res = await preflight(BOOT_FRONTEND_ORIGIN);
+
+      expect(res.statusCode).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBe(
+        BOOT_FRONTEND_ORIGIN,
+      );
+      expect(res.headers['access-control-allow-credentials']).toBe('true');
+      const allowed = String(res.headers['access-control-allow-headers'])
+        .toLowerCase()
+        .split(',')
+        .map((h) => h.trim());
+      expect(allowed).toEqual(
+        expect.arrayContaining(['content-type', 'x-csrf-protection']),
+      );
+    });
+
+    it('a preflight from a foreign origin gets no access-control-allow-origin', async () => {
+      const res = await preflight('https://evil.example');
+
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
     });
   });
 
