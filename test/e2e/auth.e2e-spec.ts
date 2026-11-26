@@ -1,37 +1,24 @@
-import fastifyCookie from '@fastify/cookie';
-import {
-  Controller,
-  Get,
-  Logger,
-  Module,
-  UseGuards,
-  ValidationPipe,
-} from '@nestjs/common';
-import {
-  FastifyAdapter,
-  NestFastifyApplication,
-} from '@nestjs/platform-fastify';
-import { Test } from '@nestjs/testing';
+import { Controller, Get, Module, UseGuards } from '@nestjs/common';
+import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import * as jwt from 'jsonwebtoken';
 import type { Response as InjectResponse } from 'light-my-request';
 import { DataSource } from 'typeorm';
-import {
-  initializeTransactionalContext,
-  StorageDriver,
-} from 'typeorm-transactional';
 
-import { AppModule } from '@/core/app/app.module';
-import { validationPipeOptions } from '@/core/app/validation';
 import { ConfigService } from '@/core/config/config.service';
-import { Config } from '@/core/config/config.types';
 import { ServiceUnavailableError } from '@/modules/auth/auth.errors';
 import { AuthModule } from '@/modules/auth/auth.module';
 import { CurrentUserId } from '@/modules/auth/decorators/current-user-id.decorator';
 import { AccessTokenGuard } from '@/modules/auth/guards/access-token.guard';
 import { TokenService } from '@/modules/auth/token.service';
-import { MailService } from '@/modules/mail/mail.service';
 import { UsersService } from '@/modules/users/users.service';
 
+import {
+  captureLogs,
+  createE2eApp,
+  installConfigOverrides,
+  jsonPost,
+  truncateAll,
+} from '../utils/e2e-app';
 import { linkIn, otpFrom } from '../utils/mail';
 
 /** Stands in for a route of another module protected by the public guard. */
@@ -147,45 +134,16 @@ describe('Auth (e2e, real Postgres)', () => {
     },
   };
 
-  /** Lets a test switch config at runtime; unset keys fall through. */
-  function installConfigOverrides(): void {
-    const realGet = config.get.bind(config) as (key: keyof Config) => string;
-
-    jest
-      .spyOn(config, 'get')
-      .mockImplementation((key) =>
-        key in configOverrides
-          ? (configOverrides[key] as string)
-          : realGet(key),
-      );
-  }
+  const overrides = () => configOverrides;
+  let post: ReturnType<typeof jsonPost>;
 
   beforeAll(async () => {
-    // Same as main.ts: must run before the application (and its DataSource) is created.
-    initializeTransactionalContext({ storageDriver: StorageDriver.AUTO });
-
-    const moduleRef = await Test.createTestingModule({
-      imports: [AppModule, ProtectedModule],
-    })
-      .overrideProvider(MailService)
-      .useValue(fakeMailer)
-      .compile();
-
-    app = moduleRef.createNestApplication<NestFastifyApplication>(
-      new FastifyAdapter(),
-    );
-    app.useGlobalPipes(new ValidationPipe(validationPipeOptions));
-    await app.register(fastifyCookie, {
-      secret: app.get(ConfigService).get('COOKIE_SECRET'),
-    });
-    await app.init();
-    await app.getHttpAdapter().getInstance().ready();
-
-    dataSource = app.get(DataSource);
-    await dataSource.runMigrations();
-
-    config = app.get(ConfigService);
-    installConfigOverrides();
+    ({ app, dataSource, config } = await createE2eApp({
+      mailer: fakeMailer,
+      extraImports: [ProtectedModule],
+    }));
+    post = jsonPost(app);
+    installConfigOverrides(config, overrides);
   });
 
   afterAll(async () => {
@@ -197,39 +155,16 @@ describe('Auth (e2e, real Postgres)', () => {
     mails = [];
     mailFails = false;
     logLines = [];
-    const capture = (message: unknown) => {
-      logLines.push(String(message));
-    };
-    jest.spyOn(Logger.prototype, 'log').mockImplementation(capture);
-    jest.spyOn(Logger.prototype, 'warn').mockImplementation(capture);
-    jest.spyOn(Logger.prototype, 'error').mockImplementation(capture);
+    captureLogs(logLines);
 
-    await dataSource.query(
-      'TRUNCATE TABLE "login_attempts", "registration_attempts", "users" CASCADE',
-    );
+    await truncateAll(dataSource);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
     // restoreAllMocks also removed the config spy; reinstall it for the next test.
-    installConfigOverrides();
+    installConfigOverrides(config, overrides);
   });
-
-  const post = (
-    url: string,
-    payload?: unknown,
-    headers: Record<string, string> = {},
-  ) =>
-    app.inject({
-      method: 'POST',
-      url,
-      // No content-type without a body: Fastify rejects an empty JSON body.
-      headers:
-        payload === undefined
-          ? headers
-          : { 'content-type': 'application/json', ...headers },
-      payload: payload === undefined ? undefined : JSON.stringify(payload),
-    });
 
   const withCookies = (cookies: Record<string, string>) => ({
     cookie: Object.entries(cookies)
@@ -759,6 +694,40 @@ describe('Auth (e2e, real Postgres)', () => {
   });
 
   describe('logout', () => {
+    const clearedAttrs = (res: InjectResponse) => {
+      const parsed = parseCookies(res);
+      return [parsed.access_token?.attrs, parsed.refresh_token?.attrs];
+    };
+
+    it.each([
+      [
+        'with content-type: application/json',
+        { 'content-type': 'application/json' },
+      ],
+      ['without a content-type', {}],
+    ])(
+      'a body-less POST %s is 204 and clears both cookies',
+      async (_n, headers) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/auth/logout',
+          headers,
+        });
+
+        expect(res.statusCode).toBe(204);
+        expect(clearedAttrs(res)).toEqual([
+          ['HttpOnly', 'Max-Age=0', 'Path=/', 'SameSite=Strict', 'Secure'],
+          [
+            'HttpOnly',
+            'Max-Age=0',
+            'Path=/auth/refresh',
+            'SameSite=Strict',
+            'Secure',
+          ],
+        ]);
+      },
+    );
+
     it.each([
       ['no cookies', {}],
       ['garbage cookies', { access_token: 'x.y.z', refresh_token: 'nope' }],

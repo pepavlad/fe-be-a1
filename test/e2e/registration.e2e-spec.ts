@@ -1,23 +1,16 @@
-import fastifyCookie from '@fastify/cookie';
-import { Logger, ValidationPipe } from '@nestjs/common';
-import {
-  FastifyAdapter,
-  NestFastifyApplication,
-} from '@nestjs/platform-fastify';
-import { Test } from '@nestjs/testing';
+import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import * as bcrypt from 'bcrypt';
 import { DataSource } from 'typeorm';
-import {
-  initializeTransactionalContext,
-  StorageDriver,
-} from 'typeorm-transactional';
 
-import { AppModule } from '@/core/app/app.module';
-import { validationPipeOptions } from '@/core/app/validation';
 import { ConfigService } from '@/core/config/config.service';
-import { Config } from '@/core/config/config.types';
-import { MailService } from '@/modules/mail/mail.service';
 
+import {
+  captureLogs,
+  createE2eApp,
+  installConfigOverrides,
+  jsonPost,
+  truncateAll,
+} from '../utils/e2e-app';
 import { linkIn, otpFrom } from '../utils/mail';
 
 interface SentMail {
@@ -56,44 +49,13 @@ describe('Registration (e2e, real Postgres)', () => {
     },
   };
 
-  /** Lets a test switch config (e.g. the confirmation flag) at runtime; unset keys fall through. */
-  function installConfigOverrides(): void {
-    const realGet = config.get.bind(config) as (key: keyof Config) => string;
-
-    jest
-      .spyOn(config, 'get')
-      .mockImplementation((key) =>
-        key in configOverrides
-          ? (configOverrides[key] as string)
-          : realGet(key),
-      );
-  }
+  const overrides = () => configOverrides;
+  let post: ReturnType<typeof jsonPost>;
 
   beforeAll(async () => {
-    // Same as main.ts: must run before the application (and its DataSource) is created.
-    initializeTransactionalContext({ storageDriver: StorageDriver.AUTO });
-
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(MailService)
-      .useValue(fakeMailer)
-      .compile();
-
-    app = moduleRef.createNestApplication<NestFastifyApplication>(
-      new FastifyAdapter(),
-    );
-    app.useGlobalPipes(new ValidationPipe(validationPipeOptions));
-    // Same as main.ts: the auth routes in AppModule need reply.setCookie.
-    await app.register(fastifyCookie, {
-      secret: app.get(ConfigService).get('COOKIE_SECRET'),
-    });
-    await app.init();
-    await app.getHttpAdapter().getInstance().ready();
-
-    dataSource = app.get(DataSource);
-    await dataSource.runMigrations();
-
-    config = app.get(ConfigService);
-    installConfigOverrides();
+    ({ app, dataSource, config } = await createE2eApp({ mailer: fakeMailer }));
+    post = jsonPost(app);
+    installConfigOverrides(config, overrides);
   });
 
   afterAll(async () => {
@@ -105,31 +67,16 @@ describe('Registration (e2e, real Postgres)', () => {
     mails = [];
     mailFails = false;
     logLines = [];
-    const capture = (message: unknown) => {
-      logLines.push(String(message));
-    };
-    jest.spyOn(Logger.prototype, 'log').mockImplementation(capture);
-    jest.spyOn(Logger.prototype, 'warn').mockImplementation(capture);
-    jest.spyOn(Logger.prototype, 'error').mockImplementation(capture);
+    captureLogs(logLines);
 
-    await dataSource.query(
-      'TRUNCATE TABLE "login_attempts", "registration_attempts", "users" CASCADE',
-    );
+    await truncateAll(dataSource);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
     // restoreAllMocks also removed the config spy; reinstall it for the next test.
-    installConfigOverrides();
+    installConfigOverrides(config, overrides);
   });
-
-  const post = (url: string, payload: unknown) =>
-    app.inject({
-      method: 'POST',
-      url,
-      headers: { 'content-type': 'application/json' },
-      payload: JSON.stringify(payload),
-    });
 
   const register = (email = 'user@example.com', password = PASSWORD) =>
     post('/registration', { email, password });
@@ -547,6 +494,29 @@ describe('Registration (e2e, real Postgres)', () => {
       for (const body of bodies) {
         expect((await post('/registration', body)).statusCode).toBe(400);
       }
+    });
+
+    it('an empty JSON body is a 400 from ValidationPipe, malformed JSON still from the parser', async () => {
+      const empty = await post('/registration');
+      const malformed = await app.inject({
+        method: 'POST',
+        url: '/registration',
+        headers: { 'content-type': 'application/json' },
+        payload: '{"email":',
+      });
+
+      expect(empty.statusCode).toBe(400);
+      expect(empty.json()).toMatchObject({
+        error: 'Bad Request',
+        message: expect.arrayContaining([expect.any(String)]) as unknown,
+      });
+      expect(logLines.join('\n')).toContain('registration.attempt');
+      expect(malformed.statusCode).toBe(400);
+      // Fastify's parser error, re-wrapped by Nest without its `code`.
+      expect(malformed.json()).toMatchObject({
+        message:
+          "Body is not valid JSON but content-type is set to 'application/json'",
+      });
     });
 
     it('never writes password, hash, code or token to the logs across a full flow', async () => {

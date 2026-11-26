@@ -12,6 +12,7 @@ import {
 } from 'typeorm-transactional';
 
 import { AppModule } from './core/app/app.module';
+import { acceptEmptyJsonBody } from './core/app/json-body';
 import { validationPipeOptions } from './core/app/validation';
 import { ConfigService } from '@/core/config/config.service';
 
@@ -46,6 +47,10 @@ async function bootstrap() {
   await app.register(fastifyCookie, {
     secret: configService.get('COOKIE_SECRET'),
   });
+
+  // Nest installs its JSON parser in init(); replace it before the server is ready.
+  await app.init();
+  acceptEmptyJsonBody(app.getHttpAdapter().getInstance());
 
   const port = configService.get('PORT');
 

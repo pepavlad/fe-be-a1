@@ -4,7 +4,7 @@
  */
 import { config as loadDotenv } from 'dotenv';
 
-loadDotenv();
+loadDotenv({ quiet: true });
 
 const defaults: Record<string, string> = {
   PORT: '3000',
