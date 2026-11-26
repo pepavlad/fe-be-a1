@@ -54,7 +54,15 @@ export const configValidationSchema = Joi.object<Config>({
   /**
    * Email confirmation secrets and links
    */
-  CONFIRMATION_HMAC_SECRET: Joi.string().min(32).required(),
+  // Must differ from every auth secret, so one leaked key never serves two purposes.
+  CONFIRMATION_HMAC_SECRET: Joi.string()
+    .min(32)
+    .required()
+    .invalid(
+      Joi.ref('JWT_ACCESS_SECRET'),
+      Joi.ref('JWT_REFRESH_SECRET'),
+      Joi.ref('LOGIN_CHALLENGE_HMAC_KEY'),
+    ),
   CONFIRMATION_LINK_BASE_URL: Joi.string().uri().required(),
 
   /**

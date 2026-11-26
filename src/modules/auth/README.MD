@@ -43,7 +43,7 @@ Unexpected errors are never a 401: a DB outage during `refresh` or a guarded req
 - Verification: `algorithms: ['HS256']`, `iss`, `aud`, clock tolerance 30 s, numeric `exp` required (a token without one is rejected), `iat` not later than now + 30 s, non-empty string `sub`, `token_use` matching the cookie. Then the user must still exist and be `active` (so a user switched to `blocked` loses access at once, even with a valid token).
 - `access_token`: `HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=900`. `refresh_token`: `HttpOnly; Secure; SameSite=Strict; Path=/auth/refresh; Max-Age=2592000`. Never a `Domain`. `Max-Age` equals `exp - iat`. Logout sends the same cookies with an empty value and `Max-Age=0`.
 - Refresh is stateless and reads only the cookie (body and query are ignored). It issues a new pair; the old refresh token stays valid until its `exp`.
-- The three secrets (`JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `LOGIN_CHALLENGE_HMAC_KEY`) must be non-empty, at least 32 bytes and pairwise different, or the app does not start. `.env.example` leaves them empty on purpose, so a copied example fails at startup. The app never generates a key. `JWT_ISSUER` / `JWT_AUDIENCE` are used identically to issue and verify.
+- The three secrets (`JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `LOGIN_CHALLENGE_HMAC_KEY`) must be non-empty, at least 32 bytes and pairwise different, and registration's `CONFIRMATION_HMAC_SECRET` must differ from all three, or the app does not start. `.env.example` leaves them empty on purpose, so a copied example fails at startup. The app never generates a key. `JWT_ISSUER` / `JWT_AUDIENCE` are used identically to issue and verify.
 
 ## Rules worth knowing
 

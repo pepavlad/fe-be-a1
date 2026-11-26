@@ -154,6 +154,15 @@ describe('configValidationSchema (auth)', () => {
     ).toBeDefined();
   });
 
+  it.each([
+    'JWT_ACCESS_SECRET',
+    'JWT_REFRESH_SECRET',
+    'LOGIN_CHALLENGE_HMAC_KEY',
+  ] as const)('rejects a CONFIRMATION_HMAC_SECRET equal to %s', (key) => {
+    const { error } = validate({ CONFIRMATION_HMAC_SECRET: validEnv[key] });
+    expect(error?.details[0].path).toEqual(['CONFIRMATION_HMAC_SECRET']);
+  });
+
   it.each(['JWT_ISSUER', 'JWT_AUDIENCE', 'LOGIN_LINK_BASE_URL'])(
     'requires non-empty %s',
     (key) => {
