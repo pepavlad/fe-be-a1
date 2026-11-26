@@ -1,3 +1,14 @@
+import * as bcrypt from 'bcrypt';
+
+jest.mock('bcrypt', () => {
+  const actual = jest.requireActual<typeof import('bcrypt')>('bcrypt');
+  const compare = jest.fn(
+    (...args: Parameters<typeof actual.compare>): Promise<boolean> =>
+      actual.compare(...args),
+  );
+  return { ...actual, compare };
+});
+
 import { HashingService } from '@/modules/users/hashing.service';
 
 describe('HashingService', () => {
@@ -24,5 +35,16 @@ describe('HashingService', () => {
 
     expect(await hasher.verify(hash, ' abcdefg1')).toBe(true);
     expect(await hasher.verify(hash, 'abcdefg1')).toBe(false);
+  });
+
+  it('verifyDummy resolves false and really compares', async () => {
+    const service = new HashingService();
+    await service.onModuleInit();
+    const spy = jest.mocked(bcrypt.compare);
+    spy.mockClear();
+
+    await expect(service.verifyDummy('abcdefg1')).resolves.toBe(false);
+
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });

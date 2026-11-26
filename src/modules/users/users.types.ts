@@ -1,6 +1,9 @@
 export enum UserStatus {
   Pending = 'pending',
   Active = 'active',
+  Blocked = 'blocked',
+  Deleting = 'deleting',
+  Deleted = 'deleted',
 }
 
 /** What other modules get to see of a user. Never carries the password hash. */

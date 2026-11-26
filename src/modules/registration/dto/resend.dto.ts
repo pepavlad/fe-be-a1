@@ -1,7 +1,7 @@
 import { Transform } from 'class-transformer';
 import { IsEmail, IsString, MaxLength } from 'class-validator';
 
-import { transformEmail } from '../utils/normalize';
+import { transformEmail } from '@/modules/users/utils/normalize-email';
 import { EMAIL_MAX_LENGTH } from '../registration.constants';
 
 export class ResendDto {

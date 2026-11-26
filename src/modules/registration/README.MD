@@ -80,7 +80,7 @@ registration/
 
 Tests are not in this folder: unit specs mirror it under `test/unit/modules/registration/`, the e2e suite is `test/e2e/registration.e2e-spec.ts`, and the shared unit-test wiring is `test/utils/registration.fixture.ts`.
 
-Password hashing is not here: `HashingService` and `UsersService.verifyPassword` belong to the users module, which owns `password_hash`. Email sending is `MailService.send({ to, subject, text })` from `modules/mail`, a plain transport; what the email says lives here in `templates/`.
+Password hashing is not here: `HashingService` and `UsersService.verifyCredentials` belong to the users module, which owns `password_hash`. Email sending is `MailService.send({ to, subject, text })` from `modules/mail`, a plain transport; what the email says lives here in `templates/`.
 
 ## Module boundaries
 

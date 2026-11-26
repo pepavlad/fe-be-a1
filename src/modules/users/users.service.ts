@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 
 import { HashingService } from './hashing.service';
 import { User } from './entities/user.entity';
+import { BCRYPT_MAX_INPUT_BYTES } from './users.constants';
 import { isUniqueViolation, UserEmailTakenError } from './users.errors';
 import { CreateUserInput, UserRecord, UserStatus } from './users.types';
 
@@ -16,8 +17,10 @@ import { CreateUserInput, UserRecord, UserStatus } from './users.types';
  * - `email` is stored normalized (trimmed, lowercased; callers normalize) and
  *   is unique in every status, pending included.
  * - `password_hash` holds only a bcrypt hash and never leaves the module;
- *   use `verifyPassword` for checks. The 72-byte bcrypt input limit is enforced
- *   by the callers' validation, where the password policy lives.
+ *   use `verifyCredentials` for checks. Registration's validation enforces the
+ *   72-byte bcrypt input limit when a password is set; `verifyCredentials`
+ *   enforces it again, treating a longer password as wrong, because bcrypt
+ *   would silently compare only the first 72 bytes.
  */
 @Injectable()
 export class UsersService {
@@ -53,10 +56,30 @@ export class UsersService {
     return user ? toRecord(user) : null;
   }
 
-  /** The hash never leaves this module: callers (e.g. a login module) only get a yes/no. */
-  async verifyPassword(email: string, plain: string): Promise<boolean> {
+  /**
+   * Record when the password matches, in any status (the status decision
+   * belongs to the caller); `null` otherwise. An unknown email or a password
+   * over 72 UTF-8 bytes still costs one bcrypt compare (`verifyDummy`).
+   */
+  async verifyCredentials(
+    email: string,
+    password: string,
+  ): Promise<UserRecord | null> {
     const user = await this.users.findOneBy({ email });
-    return user ? this.hasher.verify(user.passwordHash, plain) : false;
+    if (!user || Buffer.byteLength(password, 'utf8') > BCRYPT_MAX_INPUT_BYTES) {
+      return this.hasher.verifyDummy(password).then(() => null);
+    }
+    const ok = await this.hasher.verify(user.passwordHash, password);
+    return ok ? toRecord(user) : null;
+  }
+
+  /** Takes a row lock (`FOR UPDATE`); must run inside a transaction. */
+  async findByIdForUpdate(id: string): Promise<UserRecord | null> {
+    const user = await this.users.findOne({
+      where: { id },
+      lock: { mode: 'pessimistic_write' },
+    });
+    return user ? toRecord(user) : null;
   }
 
   async activate(id: string, activatedAt: Date): Promise<void> {

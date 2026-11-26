@@ -9,7 +9,7 @@ import { UserStatus } from '@/modules/users/users.types';
 import { ConfirmLinkDto } from './dto/confirm-link.dto';
 import { ConfirmOtpDto } from './dto/confirm-otp.dto';
 import { ResendDto } from './dto/resend.dto';
-import { normalizeEmail } from './utils/normalize';
+import { normalizeEmail } from '@/modules/users/utils/normalize-email';
 import { ROLE_ASSIGNER } from './interfaces/role-assigner.interface';
 import type { RoleAssigner } from './interfaces/role-assigner.interface';
 import { RegistrationAuditService } from './registration-audit.service';

@@ -20,11 +20,16 @@ function createService() {
   const repo = {
     existsBy: jest.fn(),
     findOneBy: jest.fn(),
+    findOne: jest.fn(),
     create: jest.fn((input: object) => ({ ...input })),
     save: jest.fn((e: object) => Promise.resolve({ id: 'user-1', ...e })),
     update: jest.fn().mockResolvedValue(undefined),
   };
-  const hasher = { hash: jest.fn(), verify: jest.fn() };
+  const hasher = {
+    hash: jest.fn(),
+    verify: jest.fn(),
+    verifyDummy: jest.fn().mockResolvedValue(false),
+  };
   return {
     repo,
     hasher,
@@ -140,37 +145,91 @@ describe('UsersService', () => {
     );
   });
 
-  describe('verifyPassword', () => {
-    it('checks the stored hash against the plain password and says yes', async () => {
+  describe('verifyCredentials', () => {
+    it('returns the record for a matching password', async () => {
       const { repo, hasher, service } = createService();
       repo.findOneBy.mockResolvedValue(entity());
       hasher.verify.mockResolvedValue(true);
 
-      await expect(service.verifyPassword('a@b.co', ' pw1 ')).resolves.toBe(
-        true,
-      );
+      const result = await service.verifyCredentials('a@b.co', ' pw1 ');
 
+      expect(result).toEqual({
+        id: 'user-1',
+        email: 'a@b.co',
+        status: UserStatus.Active,
+        activatedAt: NOW,
+      });
+      expect(result).not.toHaveProperty('passwordHash');
       expect(repo.findOneBy).toHaveBeenCalledWith({ email: 'a@b.co' });
       expect(hasher.verify).toHaveBeenCalledWith('$2b$12$secret-hash', ' pw1 ');
     });
 
-    it('says no for a wrong password', async () => {
+    it('returns the record for a blocked user too', async () => {
+      const { repo, hasher, service } = createService();
+      repo.findOneBy.mockResolvedValue(entity({ status: UserStatus.Blocked }));
+      hasher.verify.mockResolvedValue(true);
+
+      await expect(
+        service.verifyCredentials('a@b.co', 'pw'),
+      ).resolves.toMatchObject({ status: UserStatus.Blocked });
+    });
+
+    it('returns null for a wrong password', async () => {
       const { repo, hasher, service } = createService();
       repo.findOneBy.mockResolvedValue(entity());
       hasher.verify.mockResolvedValue(false);
 
-      await expect(service.verifyPassword('a@b.co', 'nope')).resolves.toBe(
-        false,
-      );
+      await expect(
+        service.verifyCredentials('a@b.co', 'nope'),
+      ).resolves.toBeNull();
     });
 
-    it('says no for an unknown email without touching the hasher', async () => {
+    it('runs the dummy compare for an unknown email', async () => {
       const { repo, hasher, service } = createService();
       repo.findOneBy.mockResolvedValue(null);
 
-      await expect(service.verifyPassword('x@y.co', 'pw')).resolves.toBe(false);
+      await expect(
+        service.verifyCredentials('x@y.co', 'pw'),
+      ).resolves.toBeNull();
 
+      expect(hasher.verifyDummy).toHaveBeenCalledWith('pw');
       expect(hasher.verify).not.toHaveBeenCalled();
+    });
+
+    it('treats a password over 72 UTF-8 bytes as wrong', async () => {
+      const { repo, hasher, service } = createService();
+      repo.findOneBy.mockResolvedValue(entity());
+      const long = 'я'.repeat(37); // 74 bytes
+
+      await expect(
+        service.verifyCredentials('a@b.co', long),
+      ).resolves.toBeNull();
+
+      expect(hasher.verifyDummy).toHaveBeenCalledWith(long);
+      expect(hasher.verify).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findByIdForUpdate', () => {
+    it('locks the row', async () => {
+      const { repo, service } = createService();
+      repo.findOne.mockResolvedValue(entity());
+
+      await expect(service.findByIdForUpdate('u1')).resolves.toMatchObject({
+        id: 'user-1',
+      });
+
+      expect(repo.findOne).toHaveBeenCalledWith({
+        where: { id: 'u1' },
+        lock: { mode: 'pessimistic_write' },
+      });
+    });
+
+    it('returns null when there is no such user', async () => {
+      const { repo, service } = createService();
+      repo.findOne.mockResolvedValue(null);
+
+      await expect(service.findByIdForUpdate('u1')).resolves.toBeNull();
     });
   });
 

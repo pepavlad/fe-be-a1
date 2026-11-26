@@ -15,7 +15,7 @@ import { ConfirmationDeliveryService } from './confirmation-delivery.service';
 import { ConfirmationSecretsService } from './confirmation-secrets.service';
 import { RegistrationAttempt } from './entities/registration-attempt.entity';
 import { RegisterDto } from './dto/register.dto';
-import { normalizeEmail } from './utils/normalize';
+import { normalizeEmail } from '@/modules/users/utils/normalize-email';
 import { ROLE_ASSIGNER } from './interfaces/role-assigner.interface';
 import type { RoleAssigner } from './interfaces/role-assigner.interface';
 import { RegistrationAuditService } from './registration-audit.service';
