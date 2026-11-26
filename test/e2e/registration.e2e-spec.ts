@@ -1,3 +1,4 @@
+import fastifyCookie from '@fastify/cookie';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import {
   FastifyAdapter,
@@ -81,6 +82,10 @@ describe('Registration (e2e, real Postgres)', () => {
       new FastifyAdapter(),
     );
     app.useGlobalPipes(new ValidationPipe(validationPipeOptions));
+    // Same as main.ts: the auth routes in AppModule need reply.setCookie.
+    await app.register(fastifyCookie, {
+      secret: app.get(ConfigService).get('COOKIE_SECRET'),
+    });
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
 
@@ -108,7 +113,7 @@ describe('Registration (e2e, real Postgres)', () => {
     jest.spyOn(Logger.prototype, 'error').mockImplementation(capture);
 
     await dataSource.query(
-      'TRUNCATE TABLE "registration_attempts", "users" CASCADE',
+      'TRUNCATE TABLE "login_attempts", "registration_attempts", "users" CASCADE',
     );
   });
 
