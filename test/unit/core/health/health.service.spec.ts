@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { HealthCheckService } from '@nestjs/terminus';
 
-import { HealthService } from './health.service';
+import { HealthService } from '@/core/health/health.service';
 
 describe('HealthService', () => {
   let service: HealthService;

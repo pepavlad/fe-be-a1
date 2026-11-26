@@ -3,8 +3,8 @@ import { HealthCheckService } from '@nestjs/terminus';
 
 import { ConfigService } from '@/core/config/config.service';
 
-import { HealthController } from './health.controller';
-import { HealthService } from './health.service';
+import { HealthController } from '@/core/health/health.controller';
+import { HealthService } from '@/core/health/health.service';
 
 describe('HealthController', () => {
   let controller: HealthController;

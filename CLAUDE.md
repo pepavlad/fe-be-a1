@@ -9,10 +9,10 @@ npm run start:dev          # dev server, watch mode
 npm run build              # nest build (deletes dist/ first)
 npm run lint               # eslint --fix over src, apps, libs, test
 npm run format             # prettier --write src + test
-npm test                   # unit tests (jest, rootDir=src, *.spec.ts)
-npx jest path/to/file.spec.ts          # single unit test file
+npm test                   # unit tests (test/unit/**, *.spec.ts; config in package.json)
+npx jest test/unit/path/to/file.spec.ts  # single unit test file
 npx jest -t "test name"                # single test by name
-npm run test:e2e           # e2e (test/jest-e2e.json, *.e2e-spec.ts)
+npm run test:e2e           # e2e (test/e2e/*.e2e-spec.ts, config test/jest-e2e.json); needs Postgres up and `POSTGRES_DB` ending in `_test` (it TRUNCATEs tables and refuses to start otherwise; it runs migrations itself)
 
 docker compose up -d       # local Postgres (reads .env)
 
@@ -22,11 +22,21 @@ npm run migration:run | migration:revert | migration:show
 
 ## Architecture
 
-NestJS 11 on **Fastify** (not Express). `src/main.ts` wires the adapter, `@fastify/compress`, `@fastify/cookie` (secret from `COOKIE_SECRET`), global `ValidationPipe({ whitelist: true })`, hardcoded CORS origins, and `initializeTransactionalContext()` from `typeorm-transactional`. Use Fastify plugins/types there, not Express ones.
+NestJS 11 on **Fastify** (not Express). `src/main.ts` wires the adapter, `@fastify/compress`, `@fastify/cookie` (secret from `COOKIE_SECRET`), global `ValidationPipe(validationPipeOptions)` (`src/core/app/validation.ts`: `whitelist` + `transform`, shared with the HTTP tests), `FastifyAdapter({ trustProxy })` driven by `TRUST_PROXY`, hardcoded CORS origins, and `initializeTransactionalContext()` from `typeorm-transactional`. Use Fastify plugins/types there, not Express ones.
 
 - `src/core/*` — infrastructure modules (config, database, health, throttler, root `app/AppModule`).
 - `src/modules/*` — feature modules. A new feature module must be added to the `imports` of `AppModule` manually (`AuthModule` exists but is currently not imported).
 - `src/database/` — TypeORM CLI `data-source.ts` and `migrations/`.
+
+### Modular monolith
+
+One deployable process, features isolated per module. Boundary rules:
+
+- Module = `src/modules/<name>/` with its own `*.module.ts`. Only what is in the module's `exports` is public.
+- Do not import another module's entities, repositories or internal services. Go through an exported service of that module.
+- Cross-module entity relations: by id only (no `@ManyToOne` across the boundary) unless explicitly decided otherwise.
+- `core/*` never depends on `modules/*`. Dependency direction is `modules -> core` only.
+- Side effects that another module should not know about (e.g. send email after registration) go through events, not direct calls.
 
 ### Config
 
@@ -36,16 +46,21 @@ NestJS 11 on **Fastify** (not Express). `src/main.ts` wires the adapter, `@fasti
 
 - Two separate DataSources with duplicated settings: `core/database/database.module.ts` (runtime, from `ConfigService`) and `database/data-source.ts` (CLI, from `process.env` via dotenv). Change connection options in both.
 - Entities: any `*.entity.ts` under `src/` is picked up by glob. Migrations must be named `*.migration.ts` in `src/database/migrations/` to be picked up by glob.
+- The TypeORM CLI loads entities through ts-node **without** the `@/` alias: inside `*.entity.ts` files import with relative paths. `data-source.ts` must keep a single (default) export or the CLI refuses it.
 - `@Transactional()` works because `DatabaseModule` registers the DataSource via `addTransactionalDataSource`.
 - `POSTGRES_SYNCHRONIZE` defaults false; use migrations. `POSTGRES_MIGRATIONS_RUN=true` runs pending migrations on app boot.
 
 ### Env
 
-Required: `PORT`, `NODE_ENV` (`development|production`), `COOKIE_SECRET`, `POSTGRES_{HOST,PORT,USER,PASSWORD,DB}`. Optional: `HEALTH_CHECK_ENABLED`, `THROTTLE_GLOBAL_TTL/LIMIT`, `POSTGRES_{SYNCHRONIZE,LOGGING,MIGRATIONS_RUN}`. `.env` is gitignored; copy `.env.example` to `.env` to start.
+Required: `PORT`, `NODE_ENV` (`development|production`), `COOKIE_SECRET`, `POSTGRES_{HOST,PORT,USER,PASSWORD,DB}`, `CONFIRMATION_HMAC_SECRET` (>= 32 chars), `CONFIRMATION_LINK_BASE_URL`, `SMTP_HOST`, `SMTP_PORT`, `MAIL_FROM`. Optional: `HEALTH_CHECK_ENABLED`, `THROTTLE_GLOBAL_TTL/LIMIT`, `TRUST_PROXY` (see `.env.example` before enabling), `REGISTRATION_CONFIRMATION_ENABLED/METHOD`, `REGISTRATION_THROTTLE_TTL/LIMIT`, `SMTP_USER/PASSWORD`, `POSTGRES_{SYNCHRONIZE,LOGGING,MIGRATIONS_RUN}`. `.env` is gitignored; copy `.env.example` to `.env` to start.
 
 ## Conventions and gotchas
 
 - Import via `@/` alias (`@/core/config/config.service`); it is the only alias in `tsconfig.json`. README mentions `@config/...` — that alias does not exist.
-- Jest config in `package.json` has no `moduleNameMapper` for `@/`, but source files (e.g. `health.controller.ts`) import via `@/...` and are pulled in by specs. Likely breaks unit tests (not verified — deps not installed when this was written); add `"moduleNameMapper": {"^@/(.*)$": "<rootDir>/$1"}` if so.
+- `@/` is mapped for Jest in both configs (`package.json` for unit, `test/jest-e2e.json` for e2e).
+- `ThrottlerGuard` is **not** global. `core/throttler` defines a `default` throttler (`THROTTLE_GLOBAL_*`) and a named `registration` one (`REGISTRATION_THROTTLE_*`); routes opt in with `@UseGuards(ThrottlerGuard)` and pick throttlers via `@SkipThrottle({ default: true })`.
+- Module layout follows Nest conventions: `<name>.module|controller|service.ts` at the module root, then `dto/`, `entities/`, `filters/`, `interfaces/`, `utils/`. No tests in `src/`. No `index.ts` barrels: a module's public API is its `@Module({ exports })` (e.g. `UsersModule` exports `UsersService`, `HashingService`; `MailModule` exports `MailService`). Other modules import those classes and plain types (`users.types.ts`, `users.errors.ts`), never entities or repositories.
+- Tests live in `test/`, never in `src/`: `test/unit/` mirrors `src/` (`src/modules/users/users.service.ts` -> `test/unit/modules/users/users.service.spec.ts`) and imports code via `@/...`; `test/e2e/` holds `*.e2e-spec.ts`; `test/utils/` holds shared helpers. `nest-cli.json` sets `generateOptions.spec: false`, so `nest g` does not create co-located specs; add the spec under `test/unit/` by hand.
+- e2e (`test/e2e/registration.e2e-spec.ts`) runs against real Postgres; `test/setup-env.ts` loads `.env` and fills test defaults (it forces `NODE_ENV=development`, the schema rejects Jest's `test`). `@Transactional()` is mocked in unit specs, so locking/rollback behaviour is only covered by e2e. e2e files share one database and truncate it: a second e2e file needs `jest --runInBand`.
 - Run `npm install` first; `node_modules` is not committed.
-- Per-module docs live in `README.MD` files next to the code (`core/config`, `core/health`).
+- A module gets a `README.MD` next to its code only when it has decisions the code does not show (current: `core/config`, `core/health`, `modules/registration`). It is not required for every module; simple modules document their contract in JSDoc on the exported service.

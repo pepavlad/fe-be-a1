@@ -15,8 +15,15 @@ import { ConfigService } from '@/core/config/config.service';
 
         return [
           {
+            name: 'default',
             ttl,
             limit,
+          },
+          // Applied only where a route opts in with ThrottlerGuard (registration, resend).
+          {
+            name: 'registration',
+            ttl: Number(config.get('REGISTRATION_THROTTLE_TTL')),
+            limit: Number(config.get('REGISTRATION_THROTTLE_LIMIT')),
           },
         ];
       },

@@ -12,23 +12,24 @@ import {
 } from 'typeorm-transactional';
 
 import { AppModule } from './core/app/app.module';
+import { validationPipeOptions } from './core/app/validation';
 import { ConfigService } from '@/core/config/config.service';
 
 async function bootstrap() {
   initializeTransactionalContext({ storageDriver: StorageDriver.AUTO });
 
+  // ConfigModule.forRoot() has already loaded .env into process.env at import
+  // time, but ConfigService is not available before the app exists.
+  const trustProxy = String(process.env.TRUST_PROXY).toLowerCase() === 'true';
+
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter(),
+    new FastifyAdapter({ trustProxy }),
   );
 
   await app.register(compression);
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-    }),
-  );
+  app.useGlobalPipes(new ValidationPipe(validationPipeOptions));
 
   app.enableCors({
     origin: [
