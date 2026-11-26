@@ -10,6 +10,7 @@ import { ThrottlerModule } from '@/core/throttler/throttler.module';
  * Application modules
  *
  */
+import { AuthModule } from '@/modules/auth/auth.module';
 import { RegistrationModule } from '@/modules/registration/registration.module';
 import { UsersModule } from '@/modules/users/users.module';
 
@@ -26,6 +27,7 @@ import { UsersModule } from '@/modules/users/users.module';
      */
     UsersModule,
     RegistrationModule,
+    AuthModule,
   ],
 })
 export class AppModule {}
