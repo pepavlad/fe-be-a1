@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import * as crypto from 'crypto';
+
+import {
+  hmacSha256Hex,
+  randomBase64Url,
+  randomDigits,
+  safeEqualHex,
+} from '@/core/crypto/secrets';
 
 import { RegistrationConfig } from './registration.config';
 import {
@@ -7,8 +13,6 @@ import {
   LINK_TOKEN_BYTES,
   OTP_LENGTH,
 } from './registration.constants';
-
-const OTP_UPPER_BOUND = 10 ** OTP_LENGTH;
 
 export interface IssuedSecret {
   /** What the database keeps. */
@@ -33,14 +37,11 @@ export class ConfirmationSecretsService {
   }
 
   generateOtp(): string {
-    return crypto
-      .randomInt(0, OTP_UPPER_BOUND)
-      .toString()
-      .padStart(OTP_LENGTH, '0');
+    return randomDigits(OTP_LENGTH);
   }
 
   generateLinkToken(): string {
-    return crypto.randomBytes(LINK_TOKEN_BYTES).toString('base64url');
+    return randomBase64Url(LINK_TOKEN_BYTES);
   }
 
   /** The attempt id is mixed in so an OTP hash is only valid for its own attempt. */
@@ -53,19 +54,10 @@ export class ConfirmationSecretsService {
   }
 
   matches(expectedHex: string, actualHex: string): boolean {
-    const expected = Buffer.from(expectedHex);
-    const actual = Buffer.from(actualHex);
-
-    return (
-      expected.length === actual.length &&
-      crypto.timingSafeEqual(expected, actual)
-    );
+    return safeEqualHex(expectedHex, actualHex);
   }
 
   private hmac(value: string): string {
-    return crypto
-      .createHmac('sha256', this.config.hmacSecret)
-      .update(value)
-      .digest('hex');
+    return hmacSha256Hex(this.config.hmacSecret, value);
   }
 }
