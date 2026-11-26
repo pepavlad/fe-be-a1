@@ -1,0 +1,122 @@
+# Auth
+
+A user logs in with email + password. Depending on config the server answers with the session at once, or first asks for confirmation by an emailed code (OTP) or link (magic link). Sessions are a pair of JWTs in HttpOnly cookies. The module also protects routes of other modules (`AccessTokenGuard`).
+
+## Endpoints
+
+| Method | Path                  | Body                                  | Success                                                                                                                                           |
+| ------ | --------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/auth/login`         | `{ email, password }`                 | `204` + both cookies (confirmation off) or `202 { confirmationRequired: true, method, attemptId, expiresInSeconds: 600, resendAfterSeconds: 60 }` |
+| POST   | `/auth/login/confirm` | `{ attemptId, code }` xor `{ token }` | `204` + both cookies                                                                                                                              |
+| POST   | `/auth/login/resend`  | `{ attemptId }`                       | `202 { method, attemptId, expiresInSeconds, resendAfterSeconds }`                                                                                 |
+| POST   | `/auth/refresh`       | none (cookie only)                    | `204` + both cookies                                                                                                                              |
+| POST   | `/auth/logout`        | none                                  | always `204`, both cookies cleared                                                                                                                |
+
+Tokens, the OTP and the link secret are never in a response body, a JS-readable header or a URL query. The code and the link token only travel by email (the link is `<LOGIN_LINK_BASE_URL>#token=<attemptId>.<secret>`, in the fragment so it never reaches a server log); only an HMAC-SHA256 is stored.
+
+`login`, `login/confirm` and `login/resend` are rate limited per IP by the named `auth` throttler (`AUTH_THROTTLE_*`, default 10 per 60 s). Guards run before pipes and the service, so the limit applies before any bcrypt work. `refresh` and `logout` are not throttled.
+
+## Errors
+
+Error bodies are `{ statusCode, code, message, ...extra }`.
+
+| Status | `code`                 | When                                                                                                                                                 |
+| ------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | _(validation)_         | Nest's default body: bad email, empty password, malformed `attemptId`, confirm body with both or neither of `{attemptId, code}` / `{token}`          |
+| 400    | `invalid_confirmation` | unknown / consumed / expired attempt or token, wrong code, body shape that does not match the attempt's method (no counter change)                   |
+| 401    | `invalid_credentials`  | login and confirm/resend user check. Same code, text and shape for unknown email, wrong password, `pending`, `blocked`, `deleting`, `deleted`        |
+| 401    | `invalid_session`      | every access / refresh failure (missing cookie, bad signature, wrong `token_use`, expired, unknown or non-active user); the reason is never revealed |
+| 403    | `csrf_rejected`        | see CSRF below                                                                                                                                       |
+| 429    | `attempts_exhausted`   | the 5 code tries are used up                                                                                                                         |
+| 429    | `resend_too_soon`      | resend, or a new login while an attempt is younger than 60 s; `Retry-After` header and `retryAfterSeconds` say how long                              |
+| 429    | _(throttler)_          | per-IP rate limit; sent as Nest's default `{ statusCode, message }`                                                                                  |
+| 503    | `mail_unavailable`     | the email could not be sent; the attempt stays and can be resent                                                                                     |
+| 503    | `service_unavailable`  | any unexpected error (DB down, signing failure), in auth routes and in `AccessTokenGuard`                                                            |
+
+Unexpected errors are never a 401: a DB outage during `refresh` or a guarded request is a 503, so a client does not drop a good session. Only the error message is logged, never the stack or the object. `AccessTokenGuard` logs the same way.
+
+## Tokens and cookies
+
+- JWT HS256 only. Access: 15 min (`900` s), signed with `JWT_ACCESS_SECRET`. Refresh: 30 days (`2592000` s), signed with `JWT_REFRESH_SECRET`. Claims are exactly `sub, iss, aud, iat, exp, token_use`; no `jti`, roles, email or other PII. The full JWT is never stored or logged.
+- Verification: `algorithms: ['HS256']`, `iss`, `aud`, clock tolerance 30 s, `iat` not later than now + 30 s, non-empty string `sub`, `token_use` matching the cookie. Then the user must still exist and be `active` (so a user switched to `blocked` loses access at once, even with a valid token).
+- `access_token`: `HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=900`. `refresh_token`: `HttpOnly; Secure; SameSite=Strict; Path=/auth/refresh; Max-Age=2592000`. Never a `Domain`. `Max-Age` equals `exp - iat`. Logout sends the same cookies with an empty value and `Max-Age=0`.
+- Refresh is stateless and reads only the cookie (body and query are ignored). It issues a new pair; the old refresh token stays valid until its `exp`.
+- The three secrets (`JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `LOGIN_CHALLENGE_HMAC_KEY`) must be non-empty, at least 32 bytes and pairwise different, or the app does not start. `.env.example` leaves them empty on purpose, so a copied example fails at startup. The app never generates a key. `JWT_ISSUER` / `JWT_AUDIENCE` are used identically to issue and verify.
+
+## Rules worth knowing
+
+- **Email** is trimmed and lowercased (`modules/users/utils/normalize-email.ts`, shared with registration). The password is not normalized.
+- **Password** at login is any non-empty string, not trimmed. More than 72 UTF-8 bytes is answered as a wrong password (401, after a dummy bcrypt compare), because bcrypt would silently compare only the first 72 bytes.
+- **The flag only affects new logins.** `LOGIN_EMAIL_CONFIRMATION_ENABLED` / `_METHOD` are read when an attempt is created. An existing attempt keeps its method and can still be confirmed or resent after the flag is switched off or the method changes.
+- **OTP**: 6 digits, 5 tries; the 5th can still succeed, the 5th wrong one burns the attempt. **Magic link**: 32 random bytes (base64url, 43 chars), one-time; a wrong link token does not count as a try. TTL 600 s counted from `last_sent_at`; resend pause 60 s from `last_sent_at`. Secrets are compared in constant time.
+- **One open attempt per user.** A new login replaces the open one (after the 60 s pause). Resend replaces the secret, restarts the TTL, zeroes the counter and keeps the `attemptId`; it also works on an expired attempt. A consumed attempt (confirmed, replaced, exhausted, user inactive) cannot be resent.
+- **Locking.** Lock order is always the user row, then the attempt row, so parallel logins, confirms and resends serialize per user and parallel wrong codes cannot exceed 5 tries. The partial unique index on `login_attempts` (`consumed_reason IS NULL`) is only a backstop; the user row lock is the primary serialization. The attempt is committed before SMTP; mail is sent after the commit.
+- **Resend / confirm for a non-active user** consumes the attempt as `user_inactive` and answers 401 `invalid_credentials`.
+- `UserStatus` has `blocked`, `deleting`, `deleted` (column is `varchar(16)`, no migration). Nothing sets them yet.
+
+## CSRF and cross-site setup
+
+`CsrfGuard` covers every route of the controller but **checks only `POST`**. A future `PUT` / `PATCH` / `DELETE` route that relies on it would get no CSRF check, so the guard must be extended first.
+
+Rules for a POST:
+
+- No `Origin` header (not a browser cross-origin request) is allowed.
+- `Origin` equal to this server's origin (`${protocol}://${host}`) is allowed. Behind a TLS proxy set `TRUST_PROXY=true`, otherwise `request.protocol` is `http` and the same-origin check fails.
+- `Origin` equal to `FRONTEND_ORIGIN` **and** header `X-CSRF-Protection: 1` is allowed. The custom header forces a CORS preflight.
+- Anything else: 403 `csrf_rejected`. The comparison is exact string equality.
+
+Setup for a frontend on another origin:
+
+1. `FRONTEND_ORIGIN=https://app.example.com`: exact origin, no path, no trailing slash (Joi checks it). Empty means same origin only. It is also the only CORS origin (`main.ts`); with an empty value CORS is off.
+2. If the frontend is on a different **site** (not just a different origin of the same site), set `AUTH_COOKIE_CROSS_SITE=true`: both cookies become `SameSite=None; Secure`. There is no automatic detection.
+3. The client sends `credentials: "include"` and the header `X-CSRF-Protection: 1` on every POST.
+
+**HTTPS is the deployment's job.** Cookies are always `Secure` (no switch), so a browser never sends them over plain http; the app adds no HTTPS guard and no error for it. Enforce TLS and HSTS at the proxy, and set `TRUST_PROXY=true` only behind a proxy that overwrites `X-Forwarded-For` (see the registration README).
+
+### Empty body
+
+`logout` and `refresh` take no body, but browsers and clients often send `Content-Type: application/json` with an empty one. `src/core/app/json-body.ts` (`acceptEmptyJsonBody`) lets that through as `body === undefined` instead of Fastify's `FST_ERR_CTP_EMPTY_JSON_BODY`, so logout is always 204. Non-empty bodies keep Fastify's default parser. Nest installs its JSON parser in `app.init()`, so the helper is registered **after** `app.init()` in `main.ts` (and in `test/utils/e2e-app.ts`).
+
+## Config
+
+See `.env.example`. Required: `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `LOGIN_CHALLENGE_HMAC_KEY`, `JWT_ISSUER`, `JWT_AUDIENCE`, `LOGIN_LINK_BASE_URL`, plus `SMTP_*` and `MAIL_FROM` for the emails. Optional: `LOGIN_EMAIL_CONFIRMATION_ENABLED` (default `false`), `LOGIN_EMAIL_CONFIRMATION_METHOD` (`otp` | `magic_link`, default `otp`), `AUTH_THROTTLE_TTL` / `_LIMIT` (default 60000 ms / 10 per IP), `FRONTEND_ORIGIN` (default empty), `AUTH_COOKIE_CROSS_SITE` (default `false`).
+
+The `auth` and `registration` throttlers are both named; `ThrottlerGuard` applies every throttler a route does not skip. So auth routes skip `{ default: true, registration: true }` and registration routes skip `{ default: true, auth: true }`. A new throttled route must skip the others too.
+
+## Connecting RBAC
+
+RBAC is not built yet. It gets the verified user id only; the JWT carries no roles, so roles are loaded from server data.
+
+- Protect a route with `@UseGuards(AccessTokenGuard)` and read the user with `@CurrentUserId()` (it returns `request.userId`).
+- `AuthModule` exports `AccessTokenGuard` and `AuthService` (the guard depends on it). A module that uses the guard does `imports: [AuthModule]`.
+- RBAC should be a second guard that runs after `AccessTokenGuard`, takes `request.userId`, and checks roles from its own tables. Auth depends on RBAC never.
+
+## Layout
+
+```text
+auth/
+  auth.module.ts
+  auth.controller.ts                5 routes, throttling, cookies
+  auth.service.ts                   login, refresh, access check
+  login-challenge.service.ts        start / confirm / resend an email challenge, locking
+  token.service.ts                  sign and verify the JWTs
+  auth.config.ts                    typed, lazy settings
+  auth.constants.ts / .errors.ts / .types.ts
+  dto/                              request validation
+  entities/login-attempt.entity.ts
+  filters/auth-errors.filter.ts     controller-scoped: 503 for unexpected errors
+  guards/access-token.guard.ts      public API
+  guards/csrf.guard.ts              Origin check for POST
+  decorators/current-user-id.decorator.ts   public API
+  utils/auth-cookies.ts
+  templates/login-email.ts          subject + text of the OTP / link emails
+```
+
+Tests are not in this folder: unit specs mirror it under `test/unit/modules/auth/`, the e2e suite is in `test/e2e/`, and the shared helpers are `test/utils/auth.fixture.ts` and `test/utils/e2e-app.ts`. Crypto helpers (HMAC, constant-time compare, random digits / bytes) are in `src/core/crypto/secrets.ts`.
+
+## Not done on purpose
+
+- Refresh revocation, rotation and reuse detection: refresh is stateless, a stolen refresh token works until its `exp`. Logout only clears cookies.
+- Cleanup of old `login_attempts` rows.
+- Audit log of logins (registration has its own; auth has none).
+- Allowing `FRONTEND_ORIGIN` to be a list.

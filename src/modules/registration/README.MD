@@ -29,7 +29,7 @@ All error bodies are `{ statusCode, code, message }`.
 
 ## Rules worth knowing
 
-- **Email** is trimmed and lowercased before compare/store. `user+tag@example.com` is a different address.
+- **Email** is trimmed and lowercased before compare/store (`normalizeEmail` in `src/modules/users/utils/normalize-email.ts`, shared with auth). `user+tag@example.com` is a different address.
 - **Password**: 8+ characters, at least one letter (any alphabet) and one digit, **at most 72 UTF-8 bytes** (bcrypt only reads 72 bytes, so longer input is rejected, not truncated; Cyrillic is 2 bytes per letter). Surrounding spaces are part of the password. Stored as bcrypt cost 12.
 - **The flag only affects new registrations.** A `pending` user created while it was on can still be confirmed and can still get a resend after it is switched off. Resend uses the method the attempt was issued with, not the current config.
 - **OTP**: 6 digits, TTL 10 min, 5 tries. The 5th try can still succeed; the 5th wrong one burns the attempt. Attempt rows are locked (`pessimistic_write`) so parallel guesses cannot exceed the limit.
@@ -40,6 +40,8 @@ All error bodies are `{ statusCode, code, message }`.
 ## Config
 
 See `.env.example`. Registration-specific: `REGISTRATION_CONFIRMATION_ENABLED` (default `false`), `REGISTRATION_CONFIRMATION_METHOD` (`otp` | `magic_link`, default `otp`), `REGISTRATION_THROTTLE_TTL` / `_LIMIT` (default 60000 ms / 5 per IP, applied to register and resend separately), `CONFIRMATION_HMAC_SECRET`, `CONFIRMATION_LINK_BASE_URL` (the link is `<base>?token=<token>`), `SMTP_*`, `MAIL_FROM`.
+
+The register and resend routes skip the `default` and `auth` throttlers (`@SkipThrottle({ default: true, auth: true })`), so only `registration` applies. OTP / link generation, HMAC and constant-time compare come from `src/core/crypto/secrets.ts`.
 
 `TRUST_PROXY=true` makes Fastify take the client IP from `X-Forwarded-For`, which the rate limit keys on. Enable it **only** behind a proxy that overwrites that header; otherwise clients can spoof it and bypass the limit. Left `false` behind a proxy, all users share the proxy's IP and one counter.
 
@@ -74,7 +76,7 @@ registration/
   entities/registration-attempt.entity.ts
   filters/registration-validation.filter.ts   audits 400 from the ValidationPipe
   interfaces/role-assigner.interface.ts       ROLE_ASSIGNER token for the future RBAC module
-  utils/normalize.ts, utils/time.ts
+  utils/normalize.ts (password policy), utils/time.ts
   templates/confirmation-email.ts   subject + text of the OTP / link emails
 ```
 
