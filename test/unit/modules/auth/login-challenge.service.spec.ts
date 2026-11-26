@@ -10,6 +10,7 @@ import {
   InvalidCredentialsError,
   MailUnavailableError,
   ResendTooSoonError,
+  ServiceUnavailableError,
 } from '@/modules/auth/auth.errors';
 import { hmacSha256Hex } from '@/core/crypto/secrets';
 import { UserStatus } from '@/modules/users/users.types';
@@ -430,6 +431,270 @@ describe('LoginChallengeService', () => {
       expect(
         f.users.findByIdForUpdate.mock.invocationCallOrder[0],
       ).toBeLessThan(f.attempts.findOne.mock.invocationCallOrder[locked[0].i]);
+    });
+  });
+
+  describe('confirm', () => {
+    const CODE = '123456';
+    const LINK_SECRET = 'L'.repeat(43);
+    const PAIR = { accessToken: 'access-jwt', refreshToken: 'refresh-jwt' };
+
+    function otpHash(code = CODE) {
+      return hmacSha256Hex(KEY, `${ATTEMPT_ID}:${code}`);
+    }
+
+    /** One shared row: updates are applied to it, like the database would. */
+    function arrange(
+      f: Fixture,
+      overrides: Record<string, unknown> = {},
+      user: unknown = USER,
+    ) {
+      const row: Record<string, unknown> = openAttempt({
+        secretHash: otpHash(),
+        attempts: 0,
+        ...overrides,
+      });
+      f.attempts.findOne.mockImplementation(() => Promise.resolve({ ...row }));
+      f.attempts.update.mockImplementation(
+        (_id: string, patch: Record<string, unknown>) => {
+          Object.assign(row, patch);
+          return Promise.resolve();
+        },
+      );
+      f.users.findByIdForUpdate.mockResolvedValue(user);
+      return row;
+    }
+
+    const otp = (code: string) => ({
+      attemptId: ATTEMPT_ID,
+      method: LoginMethod.Otp,
+      secret: code,
+    });
+    const link = (secret: string) => ({
+      attemptId: ATTEMPT_ID,
+      method: LoginMethod.MagicLink,
+      secret,
+    });
+
+    function patches(f: Fixture): Record<string, unknown>[] {
+      return f.attempts.update.mock.calls.map(
+        (c) => (c as unknown[])[1] as Record<string, unknown>,
+      );
+    }
+
+    it('returns the pair for the correct OTP and marks the attempt confirmed', async () => {
+      const f = createAuthFixture();
+      arrange(f);
+
+      await expect(f.challenge.confirm(otp(CODE))).resolves.toEqual(PAIR);
+
+      expect(f.tokens.issuePair).toHaveBeenCalledWith(USER.id);
+      expect(f.attempts.update).toHaveBeenCalledWith(ATTEMPT_ID, {
+        consumedReason: ConsumedReason.Confirmed,
+        consumedAt: NOW,
+      });
+    });
+
+    it('rejects an unknown attempt with 400 and takes no lock', async () => {
+      const f = createAuthFixture();
+      f.attempts.findOne.mockResolvedValue(null);
+
+      await expect(f.challenge.confirm(otp(CODE))).rejects.toBeInstanceOf(
+        InvalidConfirmationError,
+      );
+      expect(f.users.findByIdForUpdate).not.toHaveBeenCalled();
+      expect(f.tokens.issuePair).not.toHaveBeenCalled();
+    });
+
+    it('locks the user row before the attempt row', async () => {
+      const f = createAuthFixture();
+      arrange(f);
+
+      await f.challenge.confirm(otp(CODE));
+
+      const locked = lockedFindOneCalls(f);
+      expect(locked).toHaveLength(1);
+      expect(
+        f.users.findByIdForUpdate.mock.invocationCallOrder[0],
+      ).toBeLessThan(f.attempts.findOne.mock.invocationCallOrder[locked[0].i]);
+    });
+
+    it('confirms with the correct link secret', async () => {
+      const f = createAuthFixture();
+      arrange(f, {
+        method: LoginMethod.MagicLink,
+        secretHash: hmacSha256Hex(KEY, LINK_SECRET),
+      });
+
+      await expect(f.challenge.confirm(link(LINK_SECRET))).resolves.toEqual(
+        PAIR,
+      );
+    });
+
+    it('answers 400 for a wrong link secret every time without counting', async () => {
+      const f = createAuthFixture();
+      arrange(f, {
+        method: LoginMethod.MagicLink,
+        secretHash: hmacSha256Hex(KEY, LINK_SECRET),
+      });
+
+      for (let i = 0; i < 10; i++) {
+        await expect(
+          f.challenge.confirm(link('W'.repeat(43))),
+        ).rejects.toBeInstanceOf(InvalidConfirmationError);
+      }
+      expect(f.attempts.update).not.toHaveBeenCalled();
+      expect(f.tokens.issuePair).not.toHaveBeenCalled();
+    });
+
+    it('still confirms an open OTP attempt after the flag and method changed', async () => {
+      const f = createAuthFixture({
+        config: {
+          LOGIN_EMAIL_CONFIRMATION_ENABLED: false,
+          LOGIN_EMAIL_CONFIRMATION_METHOD: 'magic_link',
+        },
+      });
+      arrange(f);
+
+      await expect(f.challenge.confirm(otp(CODE))).resolves.toEqual(PAIR);
+    });
+
+    it('counts wrong OTPs 1..4 and answers 400 each time', async () => {
+      const f = createAuthFixture();
+      arrange(f);
+
+      for (let n = 1; n <= 4; n++) {
+        await expect(f.challenge.confirm(otp('000000'))).rejects.toBeInstanceOf(
+          InvalidConfirmationError,
+        );
+        expect(patches(f).at(-1)).toEqual({ attempts: n });
+      }
+    });
+
+    it('exhausts on the 5th wrong OTP with 400, then answers 429 even for the correct code', async () => {
+      const f = createAuthFixture();
+      arrange(f);
+
+      for (let n = 1; n <= 4; n++) {
+        await rejection(f.challenge.confirm(otp('000000')));
+      }
+      const fifth = await rejection(f.challenge.confirm(otp('000000')));
+
+      expect(fifth).toBeInstanceOf(InvalidConfirmationError);
+      expect(patches(f).at(-1)).toEqual({
+        attempts: 5,
+        consumedReason: ConsumedReason.AttemptsExhausted,
+        consumedAt: NOW,
+      });
+      await expect(f.challenge.confirm(otp(CODE))).rejects.toBeInstanceOf(
+        AttemptsExhaustedError,
+      );
+      expect(f.tokens.issuePair).not.toHaveBeenCalled();
+    });
+
+    it('still checks the 5th try: correct after 4 wrong returns the pair', async () => {
+      const f = createAuthFixture();
+      arrange(f, { attempts: 4 });
+
+      await expect(f.challenge.confirm(otp(CODE))).resolves.toEqual(PAIR);
+    });
+
+    it('rejects an expired attempt (600 s) with 400 and no counter change', async () => {
+      const f = createAuthFixture();
+      arrange(f, { lastSentAt: ago(600) });
+
+      await expect(f.challenge.confirm(otp(CODE))).rejects.toBeInstanceOf(
+        InvalidConfirmationError,
+      );
+      expect(f.attempts.update).not.toHaveBeenCalled();
+    });
+
+    it('accepts at 599 s', async () => {
+      const f = createAuthFixture();
+      arrange(f, { lastSentAt: ago(599) });
+
+      await expect(f.challenge.confirm(otp(CODE))).resolves.toEqual(PAIR);
+    });
+
+    it.each([
+      ConsumedReason.Confirmed,
+      ConsumedReason.Replaced,
+      ConsumedReason.UserInactive,
+    ])('rejects a %s attempt with 400', async (reason) => {
+      const f = createAuthFixture();
+      arrange(f, { consumedReason: reason });
+
+      await expect(f.challenge.confirm(otp(CODE))).rejects.toBeInstanceOf(
+        InvalidConfirmationError,
+      );
+      expect(f.attempts.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['pending', { ...USER, status: UserStatus.Pending }],
+      ['missing', null],
+    ])(
+      'consumes as user_inactive and answers invalid_credentials for a %s user',
+      async (_name, user) => {
+        const f = createAuthFixture();
+        arrange(f, {}, user);
+
+        await expect(f.challenge.confirm(otp(CODE))).rejects.toBeInstanceOf(
+          InvalidCredentialsError,
+        );
+        expect(f.attempts.update).toHaveBeenCalledWith(ATTEMPT_ID, {
+          consumedReason: ConsumedReason.UserInactive,
+          consumedAt: NOW,
+        });
+        expect(f.tokens.issuePair).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects an OTP-shaped body for a magic-link attempt without updating', async () => {
+      const f = createAuthFixture();
+      arrange(f, {
+        method: LoginMethod.MagicLink,
+        secretHash: hmacSha256Hex(KEY, LINK_SECRET),
+      });
+
+      await expect(f.challenge.confirm(otp(CODE))).rejects.toBeInstanceOf(
+        InvalidConfirmationError,
+      );
+      expect(f.attempts.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects a link-shaped body for an OTP attempt without updating', async () => {
+      const f = createAuthFixture();
+      arrange(f);
+
+      await expect(
+        f.challenge.confirm(link(LINK_SECRET)),
+      ).rejects.toBeInstanceOf(InvalidConfirmationError);
+      expect(f.attempts.update).not.toHaveBeenCalled();
+    });
+
+    it('propagates a signing failure and never marks the attempt confirmed', async () => {
+      const f = createAuthFixture();
+      arrange(f);
+      f.tokens.issuePair.mockImplementation(() => {
+        throw new ServiceUnavailableError();
+      });
+
+      await expect(f.challenge.confirm(otp(CODE))).rejects.toBeInstanceOf(
+        ServiceUnavailableError,
+      );
+      expect(f.attempts.update).not.toHaveBeenCalled();
+    });
+
+    it('issues the pair before marking the attempt confirmed', async () => {
+      const f = createAuthFixture();
+      arrange(f);
+
+      await f.challenge.confirm(otp(CODE));
+
+      expect(f.tokens.issuePair.mock.invocationCallOrder[0]).toBeLessThan(
+        f.attempts.update.mock.invocationCallOrder[0],
+      );
     });
   });
 });

@@ -8,6 +8,7 @@ import {
   hmacSha256Hex,
   randomBase64Url,
   randomDigits,
+  safeEqualHex,
 } from '@/core/crypto/secrets';
 import { MailService } from '@/modules/mail/mail.service';
 import { UsersService } from '@/modules/users/users.service';
@@ -21,6 +22,7 @@ import {
   LINK_SECRET_BYTES,
   LoginMethod,
   OTP_LENGTH,
+  OTP_MAX_ATTEMPTS,
   RESEND_AFTER_SECONDS,
 } from './auth.constants';
 import {
@@ -30,8 +32,9 @@ import {
   MailUnavailableError,
   ResendTooSoonError,
 } from './auth.errors';
-import type { ChallengeBody, ResendBody } from './auth.types';
+import type { ChallengeBody, ResendBody, TokenPair } from './auth.types';
 import { LoginAttempt } from './entities/login-attempt.entity';
+import { TokenService } from './token.service';
 import { loginLinkEmail, loginOtpEmail } from './templates/login-email';
 
 const MS_PER_SECOND = 1000;
@@ -54,7 +57,17 @@ type Outcome =
   | { ok: true; delivery: Delivery }
   | { ok: false; error: HttpException };
 
-/** Email challenge of a login: starts it and re-issues its secret. */
+type ConfirmOutcome =
+  | { ok: true; pair: TokenPair }
+  | { ok: false; error: HttpException };
+
+export interface ConfirmInput {
+  attemptId: string;
+  method: LoginMethod;
+  secret: string;
+}
+
+/** Email challenge of a login: starts it, re-issues its secret and confirms it. */
 @Injectable()
 export class LoginChallengeService {
   private readonly logger = new Logger(LoginChallengeService.name);
@@ -65,6 +78,7 @@ export class LoginChallengeService {
     private readonly attempts: Repository<LoginAttempt>,
     private readonly mail: MailService,
     private readonly config: AuthConfig,
+    private readonly tokens: TokenService,
   ) {}
 
   /** Opens a new challenge for an already authenticated active user. */
@@ -111,6 +125,101 @@ export class LoginChallengeService {
       expiresInSeconds: CHALLENGE_TTL_SECONDS,
       resendAfterSeconds: RESEND_AFTER_SECONDS,
     };
+  }
+
+  /** Exchanges a correct secret for a token pair; failures are thrown after the commit. */
+  async confirm(input: ConfirmInput): Promise<TokenPair> {
+    // Unlocked read only to learn the user for the lock order; re-read under the lock.
+    const known = await this.attempts.findOne({
+      where: { id: input.attemptId },
+    });
+    if (!known) {
+      throw new InvalidConfirmationError();
+    }
+
+    const outcome = await this.verifyAndConsume(known.userId, input);
+    if (!outcome.ok) {
+      throw outcome.error;
+    }
+
+    return outcome.pair;
+  }
+
+  /** Lock order: user row, then attempt row. A throw from signing rolls everything back. */
+  @Transactional()
+  private async verifyAndConsume(
+    userId: string,
+    input: ConfirmInput,
+  ): Promise<ConfirmOutcome> {
+    const user = await this.users.findByIdForUpdate(userId);
+    const attempt = await this.attempts.findOne({
+      where: { id: input.attemptId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!attempt) {
+      return { ok: false, error: new InvalidConfirmationError() };
+    }
+
+    if (attempt.consumedReason === ConsumedReason.AttemptsExhausted) {
+      return { ok: false, error: new AttemptsExhaustedError() };
+    }
+    const now = new Date();
+    if (
+      attempt.consumedReason !== null ||
+      now.getTime() >=
+        attempt.lastSentAt.getTime() + CHALLENGE_TTL_SECONDS * MS_PER_SECOND
+    ) {
+      return { ok: false, error: new InvalidConfirmationError() };
+    }
+
+    if (!user || user.status !== UserStatus.Active) {
+      await this.attempts.update(attempt.id, {
+        consumedReason: ConsumedReason.UserInactive,
+        consumedAt: now,
+      });
+      return { ok: false, error: new InvalidCredentialsError() };
+    }
+
+    if (input.method !== attempt.method) {
+      return { ok: false, error: new InvalidConfirmationError() };
+    }
+
+    if (!this.secretMatches(attempt, input.secret)) {
+      if (attempt.method === LoginMethod.MagicLink) {
+        return { ok: false, error: new InvalidConfirmationError() };
+      }
+      const tries = attempt.attempts + 1;
+      await this.attempts.update(
+        attempt.id,
+        tries >= OTP_MAX_ATTEMPTS
+          ? {
+              attempts: tries,
+              consumedReason: ConsumedReason.AttemptsExhausted,
+              consumedAt: now,
+            }
+          : { attempts: tries },
+      );
+      return { ok: false, error: new InvalidConfirmationError() };
+    }
+
+    // Before the update: if signing throws, the attempt stays open.
+    const pair = this.tokens.issuePair(user.id);
+    await this.attempts.update(attempt.id, {
+      consumedReason: ConsumedReason.Confirmed,
+      consumedAt: now,
+    });
+
+    return { ok: true, pair };
+  }
+
+  private secretMatches(attempt: LoginAttempt, secret: string): boolean {
+    const key = this.config.hmacKey;
+    const actual =
+      attempt.method === LoginMethod.Otp
+        ? hmacSha256Hex(key, `${attempt.id}:${secret}`)
+        : hmacSha256Hex(key, secret);
+
+    return safeEqualHex(attempt.secretHash, actual);
   }
 
   /** Lock order: user row, then attempt row. Nothing is written before the checks pass. */

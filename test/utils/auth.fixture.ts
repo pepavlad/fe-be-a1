@@ -32,6 +32,12 @@ export function createAuthFixture(options: AuthFixtureOptions = {}) {
     create: jest.fn((entity: object) => ({ ...entity })),
     save: jest.fn((entity: object) => Promise.resolve(entity)),
   };
+  const tokens = {
+    issuePair: jest.fn().mockReturnValue({
+      accessToken: 'access-jwt',
+      refreshToken: 'refresh-jwt',
+    }),
+  };
   const mailer = { send: jest.fn().mockResolvedValue(undefined) };
 
   const authConfig = new AuthConfig(config as never);
@@ -40,6 +46,7 @@ export function createAuthFixture(options: AuthFixtureOptions = {}) {
     attempts as never,
     mailer as never,
     authConfig,
+    tokens as never,
   );
 
   return {
@@ -47,6 +54,7 @@ export function createAuthFixture(options: AuthFixtureOptions = {}) {
     users,
     attempts,
     mailer,
+    tokens,
     config,
     configValues,
     authConfig,
