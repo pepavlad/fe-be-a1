@@ -111,6 +111,14 @@ describe('TokenService', () => {
     expect(() => service.verify('access', t)).toThrow(InvalidSessionError);
   });
 
+  it('rejects non-HS256 algorithms even with the right secret', () => {
+    const t = sign(
+      { token_use: 'access' },
+      { algorithm: 'HS512', expiresIn: 900 },
+    );
+    expect(() => service.verify('access', t)).toThrow(InvalidSessionError);
+  });
+
   it('rejects wrong iss and aud', () => {
     expect(() =>
       service.verify(
