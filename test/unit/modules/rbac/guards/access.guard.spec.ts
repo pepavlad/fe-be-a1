@@ -23,11 +23,18 @@ class DocsController {
 
   @RequirePermission('docs', 'write')
   write() {}
+
+  @Public()
+  @RequirePermission('docs', 'write')
+  conflicting() {}
 }
 
 @Public()
 class OpenController {
   anything() {}
+
+  @RequirePermission('docs', 'read')
+  guarded() {}
 }
 
 class BareController {
@@ -209,6 +216,70 @@ describe('AccessGuard', () => {
   it('no user id after authentication denies without authorize', async () => {
     const f = setup();
     f.accessToken.canActivate.mockResolvedValue(true);
+
+    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+
+    expect(e).toBeInstanceOf(AccessDeniedError);
+    expect(f.policy.authorize).not.toHaveBeenCalled();
+  });
+
+  it('class @Public does not open a handler with its own @RequirePermission', async () => {
+    const f = setup();
+
+    await expect(
+      f.guard.canActivate(f.ctx(OpenController, 'guarded')),
+    ).resolves.toBe(true);
+
+    expect(f.csrf.canActivate).toHaveBeenCalledTimes(1);
+    expect(f.accessToken.canActivate).toHaveBeenCalledTimes(1);
+    expect(f.policy.authorize).toHaveBeenCalledWith('user-1', 'docs', 'read');
+  });
+
+  it('class @Public + handler @RequirePermission still denies without the permission', async () => {
+    const f = setup();
+    f.policy.authorize.mockRejectedValue(new AccessDeniedError());
+
+    const e = await failure(
+      f.guard.canActivate(f.ctx(OpenController, 'guarded')),
+    );
+
+    expect(e).toBeInstanceOf(AccessDeniedError);
+  });
+
+  it('handler with both @Public and @RequirePermission is denied and logged', async () => {
+    const f = setup();
+
+    const e = await failure(
+      f.guard.canActivate(f.ctx(DocsController, 'conflicting')),
+    );
+
+    expect(e).toBeInstanceOf(AccessDeniedError);
+    expect(f.csrf.canActivate).not.toHaveBeenCalled();
+    expect(f.accessToken.canActivate).not.toHaveBeenCalled();
+    expect(f.policy.authorize).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const line = String((errorSpy.mock.calls as unknown[][])[0][0]);
+    expect(line).toContain('rbac.public_conflict');
+    expect(line).toContain('DocsController.conflicting');
+  });
+
+  it('a false return from CsrfGuard denies', async () => {
+    const f = setup();
+    f.csrf.canActivate.mockReturnValue(false);
+
+    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+
+    expect(e).toBeInstanceOf(AccessDeniedError);
+    expect(f.accessToken.canActivate).not.toHaveBeenCalled();
+    expect(f.policy.authorize).not.toHaveBeenCalled();
+  });
+
+  it('a false return from AccessTokenGuard denies', async () => {
+    const f = setup();
+    f.accessToken.canActivate.mockImplementation(() => {
+      f.request.userId = 'user-1';
+      return Promise.resolve(false);
+    });
 
     const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
 
