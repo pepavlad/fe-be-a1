@@ -188,11 +188,14 @@ describe('GrantsService', () => {
     });
 
     it('rewrites the action rows and flips allActions', async () => {
-      const { service, grants, grantActions, row } = setup();
+      const { service, grants, grantActions, permissionActions, row } = setup();
       // 1st lookup: the grant by id; 2nd: the pair (same grant).
       grants.findOneBy.mockResolvedValue({ ...row });
       const view = await service.replace(ACTOR, GRANT_ID, input(['read']));
       expect(view).toMatchObject({ allActions: false, actions: ['read'] });
+      expect(permissionActions.findBy).toHaveBeenCalledWith({
+        permissionId: PERM,
+      });
       expect(grantActions.delete).toHaveBeenCalledWith({ grantId: GRANT_ID });
       expect(grantActions.insert).toHaveBeenCalledTimes(1);
     });

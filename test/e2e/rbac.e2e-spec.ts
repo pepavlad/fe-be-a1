@@ -1261,9 +1261,6 @@ describe('RBAC grants API (e2e)', () => {
     expect(await grantsInDb()).toBe(0);
 
     const adminRole = await roleIdByName(dataSource, 'admin');
-    const adminGrant = (await send('GET', BASE, admin.cookie))
-      .json<GrantBody[]>()
-      .find((g) => g.roleId === adminRole && g.permissionId !== permId);
     const rbacGrant = (
       await dataSource.query<{ id: string }[]>(
         `SELECT g.id FROM role_grants g JOIN permissions p ON p.id = g.permission_id
@@ -1271,7 +1268,6 @@ describe('RBAC grants API (e2e)', () => {
         [adminRole],
       )
     )[0];
-    expect(adminGrant).toBeDefined();
     const v2 = await version(dataSource);
     const res = await send('DELETE', `${BASE}/${rbacGrant.id}`, admin.cookie);
     expect(res.statusCode).toBe(409);
@@ -1282,6 +1278,119 @@ describe('RBAC grants API (e2e)', () => {
         rbacGrant.id,
       ]),
     ).toHaveLength(1);
+  });
+
+  it('PUT to another permission drops old rows and checks actions against the new one', async () => {
+    const other = await insertPermission(dataSource, 'billing', [
+      'pay',
+      'refund',
+    ]);
+    const created = (
+      await send('POST', BASE, admin.cookie, {
+        roleId,
+        permissionId: permId,
+        actions: ['read', 'write'],
+      })
+    ).json<GrantBody>();
+    const v = await version(dataSource);
+
+    const bad = await send('PUT', `${BASE}/${created.id}`, admin.cookie, {
+      roleId,
+      permissionId: other,
+      actions: ['read'],
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toMatchObject({ code: 'unknown_action' });
+    expect(await version(dataSource)).toBe(v);
+
+    const ok = await send('PUT', `${BASE}/${created.id}`, admin.cookie, {
+      roleId,
+      permissionId: other,
+      actions: ['refund'],
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({
+      id: created.id,
+      permissionId: other,
+      allActions: false,
+      actions: ['refund'],
+    });
+    const rows = await dataSource.query<{ action: string }[]>(
+      'SELECT action FROM role_grant_actions WHERE grant_id = $1',
+      [created.id],
+    );
+    expect(rows.map((r) => r.action)).toEqual(['refund']);
+    expect(await version(dataSource)).toBe(v + 1);
+  });
+
+  describe("PUT on the admin's rbac grant", () => {
+    let adminRole: string;
+    let rbacPerm: string;
+    let grantId: string;
+
+    beforeEach(async () => {
+      adminRole = await roleIdByName(dataSource, 'admin');
+      const row = (
+        await dataSource.query<{ id: string; permission_id: string }[]>(
+          `SELECT g.id, g.permission_id FROM role_grants g
+             JOIN permissions p ON p.id = g.permission_id
+            WHERE g.role_id = $1 AND p.name = 'rbac'`,
+          [adminRole],
+        )
+      )[0];
+      grantId = row.id;
+      rbacPerm = row.permission_id;
+    });
+
+    const put = (body: object) =>
+      send('PUT', `${BASE}/${grantId}`, admin.cookie, {
+        roleId: adminRole,
+        ...body,
+      });
+
+    it('narrowing to [manage] or [] (all) stays 200', async () => {
+      const narrowed = await put({
+        permissionId: rbacPerm,
+        actions: ['manage'],
+      });
+      expect(narrowed.statusCode).toBe(200);
+      expect(narrowed.json()).toMatchObject({
+        allActions: false,
+        actions: ['manage'],
+      });
+      const all = await put({ permissionId: rbacPerm, actions: [] });
+      expect(all.statusCode).toBe(200);
+      expect(all.json()).toMatchObject({ allActions: true, actions: [] });
+    });
+
+    it('moving it away or dropping manage → 409 last_admin, version unchanged', async () => {
+      await insertPermission(dataSource, 'extra', ['a']);
+      await dataSource.query(
+        `INSERT INTO permission_actions (permission_id, name) VALUES ($1, 'other')`,
+        [rbacPerm],
+      );
+      const extra = (
+        await dataSource.query<{ id: string }[]>(
+          `SELECT id FROM permissions WHERE name = 'extra'`,
+        )
+      )[0].id;
+      const v = await version(dataSource);
+      for (const body of [
+        { permissionId: extra },
+        { permissionId: rbacPerm, actions: ['other'] },
+      ]) {
+        const res = await put(body);
+        expect(res.statusCode).toBe(409);
+        expect(res.json()).toMatchObject({ code: 'last_admin' });
+      }
+      expect(await version(dataSource)).toBe(v);
+      const [row] = await dataSource.query<
+        { permission_id: string; all_actions: boolean }[]
+      >('SELECT permission_id, all_actions FROM role_grants WHERE id = $1', [
+        grantId,
+      ]);
+      expect(row).toEqual({ permission_id: rbacPerm, all_actions: true });
+    });
   });
 
   it('logs never contain the request body', async () => {
