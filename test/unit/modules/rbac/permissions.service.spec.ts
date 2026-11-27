@@ -1,3 +1,5 @@
+import { In } from 'typeorm';
+
 import { PermissionsService } from '@/modules/rbac/permissions.service';
 import {
   ActionInUseError,
@@ -121,6 +123,17 @@ describe('PermissionsService', () => {
     ).rejects.toBeInstanceOf(ActionInUseError);
     expect(permissionActions.delete).not.toHaveBeenCalled();
     expect(permissionActions.insert).not.toHaveBeenCalled();
+  });
+
+  it("replace scopes the in-use check to this permission's grants and removed actions", async () => {
+    const { service, grants, grantActions } = setup();
+    grants.findBy.mockResolvedValueOnce([{ id: 'g1' }, { id: 'g2' }]);
+    await service.replace(ACTOR, ID, dto(['write']));
+    expect(grants.findBy).toHaveBeenCalledWith({ permissionId: ID });
+    expect(grantActions.existsBy).toHaveBeenCalledWith({
+      grantId: In(['g1', 'g2']),
+      action: In(['read']),
+    });
   });
 
   it('replace drops an action that only all-actions grants cover', async () => {

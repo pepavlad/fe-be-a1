@@ -2,24 +2,18 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
-import { isUniqueViolation } from '@/modules/users/users.errors';
-
 import { RoleDto } from './dto/role.dto';
 import { Grant } from './entities/grant.entity';
 import { Role } from './entities/role.entity';
 import { UserRole } from './entities/user-role.entity';
 import { PolicyWriter } from './policy-writer.service';
-import { InUseError, NameTakenError, NotFoundError } from './rbac.errors';
+import {
+  InUseError,
+  isForeignKeyViolation,
+  NotFoundError,
+} from './rbac.errors';
+import { saveOrNameTaken } from './rbac.persistence';
 import { RoleView } from './rbac.types';
-
-/** `restrict_violation` (ON DELETE RESTRICT) and `foreign_key_violation`. */
-const FK_CODES = new Set(['23001', '23503']);
-
-function isForeignKeyViolation(error: unknown): boolean {
-  const code = (error as { driverError?: { code?: string } } | null)
-    ?.driverError?.code;
-  return code !== undefined && FK_CODES.has(code);
-}
 
 function toView(role: Role): RoleView {
   return {
@@ -51,7 +45,8 @@ export class RolesService {
     return this.writer.mutate(
       { actorUserId: actor, operation: 'role.create', entityType: 'role' },
       async () => {
-        const role = await this.saveOrConflict(
+        const role = await saveOrNameTaken(
+          this.roles,
           this.roles.create({
             name: dto.name,
             description: dto.description ?? null,
@@ -71,7 +66,7 @@ export class RolesService {
         if (role === null) throw new NotFoundError();
         role.name = dto.name;
         role.description = dto.description ?? null;
-        const saved = await this.saveOrConflict(role);
+        const saved = await saveOrNameTaken(this.roles, role);
         return { result: toView(saved), entityId: id };
       },
     );
@@ -101,14 +96,5 @@ export class RolesService {
         return { result: undefined, entityId: id };
       },
     );
-  }
-
-  private async saveOrConflict(role: Role): Promise<Role> {
-    try {
-      return await this.roles.save(role);
-    } catch (err) {
-      if (isUniqueViolation(err)) throw new NameTakenError();
-      throw err;
-    }
   }
 }

@@ -2,8 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 
-import { isUniqueViolation } from '@/modules/users/users.errors';
-
 import { PermissionDto } from './dto/permission.dto';
 import { GrantAction } from './entities/grant-action.entity';
 import { Grant } from './entities/grant.entity';
@@ -13,19 +11,11 @@ import { PolicyWriter } from './policy-writer.service';
 import {
   ActionInUseError,
   InUseError,
-  NameTakenError,
+  isForeignKeyViolation,
   NotFoundError,
 } from './rbac.errors';
+import { saveOrNameTaken } from './rbac.persistence';
 import { PermissionView } from './rbac.types';
-
-/** `restrict_violation` (ON DELETE RESTRICT) and `foreign_key_violation`. */
-const FK_CODES = new Set(['23001', '23503']);
-
-function isForeignKeyViolation(error: unknown): boolean {
-  const code = (error as { driverError?: { code?: string } } | null)
-    ?.driverError?.code;
-  return code !== undefined && FK_CODES.has(code);
-}
 
 function toView(permission: Permission, actions: string[]): PermissionView {
   return {
@@ -75,7 +65,8 @@ export class PermissionsService {
         entityType: 'permission',
       },
       async () => {
-        const permission = await this.saveOrConflict(
+        const permission = await saveOrNameTaken(
+          this.permissions,
           this.permissions.create({
             name: dto.name,
             description: dto.description ?? null,
@@ -147,7 +138,7 @@ export class PermissionsService {
         permission.description = dto.description ?? null;
         // Bump even when only the actions changed.
         permission.updatedAt = new Date();
-        const saved = await this.saveOrConflict(permission);
+        const saved = await saveOrNameTaken(this.permissions, permission);
         return { result: toView(saved, dto.actions), entityId: id };
       },
     );
@@ -178,14 +169,5 @@ export class PermissionsService {
         return { result: undefined, entityId: id };
       },
     );
-  }
-
-  private async saveOrConflict(permission: Permission): Promise<Permission> {
-    try {
-      return await this.permissions.save(permission);
-    } catch (err) {
-      if (isUniqueViolation(err)) throw new NameTakenError();
-      throw err;
-    }
   }
 }

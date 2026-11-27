@@ -115,3 +115,12 @@ export class RbacServiceUnavailableError extends RbacError {
     );
   }
 }
+
+/** `restrict_violation` (ON DELETE RESTRICT) and `foreign_key_violation`. */
+const FK_CODES = new Set(['23001', '23503']);
+
+export function isForeignKeyViolation(error: unknown): boolean {
+  const code = (error as { driverError?: { code?: string } } | null)
+    ?.driverError?.code;
+  return code !== undefined && FK_CODES.has(code);
+}

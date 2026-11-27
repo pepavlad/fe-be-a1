@@ -838,10 +838,58 @@ describe('RBAC permissions API (e2e)', () => {
     expect(await actionsInDb('docs2')).toEqual(['archive', 'write']);
     expect(await version(dataSource)).toBe(v + 1);
 
+    // Only the actions change: updatedAt still moves.
+    const before = res.json<{ updatedAt: string }>().updatedAt;
+    const actionsOnly = await send(
+      'PUT',
+      `${BASE}/${created.id}`,
+      admin.cookie,
+      {
+        name: 'docs2',
+        description: 'd',
+        actions: ['write', 'archive', 'zip'],
+      },
+    );
+    expect(actionsOnly.statusCode).toBe(200);
+    expect(
+      new Date(actionsOnly.json<{ updatedAt: string }>().updatedAt).getTime(),
+    ).toBeGreaterThan(new Date(before).getTime());
+    expect((await byName('docs2')).actions).toEqual([
+      'archive',
+      'write',
+      'zip',
+    ]);
+
     const del = await send('DELETE', `${BASE}/${created.id}`, admin.cookie);
     expect(del.statusCode).toBe(204);
     expect(await actionsInDb('docs2')).toEqual([]);
-    expect(await version(dataSource)).toBe(v + 2);
+    expect(await version(dataSource)).toBe(v + 3);
+  });
+
+  it("another permission's explicit grant on the same action name does not block", async () => {
+    const other = await send('POST', BASE, admin.cookie, {
+      name: 'reports',
+      actions: ['read', 'write'],
+    });
+    expect(other.statusCode).toBe(201);
+    await insertGrant(dataSource, {
+      role: 'user',
+      permission: 'reports',
+      actions: ['read'],
+    });
+    const mine = await send('POST', BASE, admin.cookie, {
+      name: 'notes',
+      actions: ['read', 'write'],
+    });
+    const { id } = mine.json<PermissionBody>();
+
+    const res = await send('PUT', `${BASE}/${id}`, admin.cookie, {
+      name: 'notes',
+      actions: ['write'],
+    });
+    expect(res.statusCode).toBe(200);
+    expect(await actionsInDb('notes')).toEqual(['write']);
+    expect(await actionsInDb('reports')).toEqual(['read', 'write']);
   });
 
   it('action added later is covered by all-actions grants, not by explicit ones', async () => {
