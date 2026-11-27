@@ -87,12 +87,12 @@ The `auth` and `registration` throttlers are both named; `ThrottlerGuard` applie
 
 ## Connecting RBAC
 
-RBAC is not built yet. It gets the verified user id only; the JWT carries no roles, so roles are loaded from server data.
+RBAC is built (`modules/rbac`, see its README). Its global `AccessGuard` already runs `CsrfGuard` and `AccessTokenGuard` for every route that is not `@Public()`, so a new route does not add them itself.
 
-- Protect a read-only route with `@UseGuards(AccessTokenGuard)` and read the user with `@CurrentUserId()` (it returns `request.userId`; import it from `auth/decorators/current-user-id.decorator.ts`, it is not a module export).
-- Protect a state-changing route (`POST`, `PUT`, `PATCH`, `DELETE`) with `@UseGuards(CsrfGuard, AccessTokenGuard)`: the Origin check runs first, before any token or DB work. The access cookie alone is no CSRF defence when `AUTH_COOKIE_CROSS_SITE=true` (`SameSite=None`).
-- `AuthModule` exports `AccessTokenGuard`, `CsrfGuard`, and `AuthService` / `AuthConfig` (only because the guards depend on them). A module that uses the guards does `imports: [AuthModule]`.
-- RBAC should be a second guard that runs after `AccessTokenGuard`, takes `request.userId`, and checks roles from its own tables. Auth never depends on RBAC.
+- A new protected route declares `@RequirePermission(permission, action)` and reads the user with `@CurrentUserId()` (import it from `auth/decorators/current-user-id.decorator.ts`, it is not a module export). A route with neither that nor `@Public()` is 403.
+- A route that must stay open (like this controller) is marked `@Public()` (`src/core/access/public.decorator.ts`); then only its own guards run.
+- The JWT carries no roles; RBAC loads them from its own tables. Auth never depends on RBAC.
+- `AuthModule` exports `AccessTokenGuard`, `CsrfGuard`, and `AuthService` / `AuthConfig` (only because the guards depend on them); `RbacModule` imports it.
 
 ## Layout
 
