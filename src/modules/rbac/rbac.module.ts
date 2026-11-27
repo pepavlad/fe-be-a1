@@ -24,8 +24,14 @@ import { PermissionsController } from './permissions.controller';
 import { PermissionsService } from './permissions.service';
 import { RolesController } from './roles.controller';
 import { RolesService } from './roles.service';
+import { UserRolesController } from './user-roles.controller';
+import { UserRolesService } from './user-roles.service';
 
-/** Registers `AccessGuard` globally: every route not `@Public()` needs a `@RequirePermission`. */
+/**
+ * Registers `AccessGuard` globally: every route not `@Public()` needs a
+ * `@RequirePermission`. Exports `UserRolesService` for registration's
+ * `ROLE_ASSIGNER` (default `user` role on activation).
+ */
 @Module({
   imports: [
     TypeOrmModule.forFeature([
@@ -40,7 +46,12 @@ import { RolesService } from './roles.service';
     UsersModule,
     AuthModule,
   ],
-  controllers: [RolesController, PermissionsController, GrantsController],
+  controllers: [
+    RolesController,
+    PermissionsController,
+    GrantsController,
+    UserRolesController,
+  ],
   providers: [
     PolicyStateService,
     PolicyService,
@@ -50,7 +61,9 @@ import { RolesService } from './roles.service';
     RolesService,
     PermissionsService,
     GrantsService,
+    UserRolesService,
     { provide: APP_GUARD, useClass: AccessGuard },
   ],
+  exports: [UserRolesService],
 })
 export class RbacModule {}

@@ -51,13 +51,12 @@ The register and resend routes skip the `default` and `auth` throttlers (`@SkipT
 
 The `user` role is assigned through the optional `ROLE_ASSIGNER` provider (`interfaces/role-assigner.interface.ts`). A synchronous hook inside someone else's transaction cannot be an event, so this is the one place where a direct call is right.
 
-Decided direction of the dependency (so RBAC does not have to import anything from here):
+Direction of the dependency (RBAC does not import anything from here):
 
-- `RbacModule` exports its own service, e.g. `RolesService`, which structurally satisfies `RoleAssigner.assignUserRole(userId)` (idempotent).
-- `RegistrationModule` does `imports: [RbacModule]` and adds `{ provide: ROLE_ASSIGNER, useExisting: RolesService }`. Registration depends on RBAC, never the other way round.
-- RBAC must reach the database through TypeORM repositories of the same DataSource. `typeorm-transactional` joins them to the activation transaction automatically; a hand-made `QueryRunner` or `DataSource.transaction()` would commit the role separately.
-
-Until then no role is assigned.
+- `RbacModule` exports `UserRolesService`, whose `assignUserRole(userId)` structurally satisfies `RoleAssigner` (idempotent; warns and assigns nothing when the `user` role does not exist, e.g. before the RBAC bootstrap).
+- `RegistrationModule` does `imports: [RbacModule]` and provides `{ provide: ROLE_ASSIGNER, useExisting: UserRolesService }`. Registration depends on RBAC, never the other way round.
+- RBAC reaches the database only through TypeORM repositories of the same DataSource, so `typeorm-transactional` joins them to the activation transaction: the role commits or rolls back with the `active` status. A hand-made `QueryRunner` or `DataSource.transaction()` would commit the role separately.
+- Lock order: activation holds the user row, then RBAC takes its policy-state row. RBAC never locks users, so the order cannot invert.
 
 If another module later needs to react to "user became active" (welcome email, analytics), emit the event from `UsersService.activate` (the owner of the status), and only after commit (`runOnTransactionCommit` from `typeorm-transactional`), otherwise subscribers can see an uncommitted user. No event exists yet because nobody listens.
 
@@ -77,7 +76,7 @@ registration/
   dto/                                  request validation (+ password policy constraint)
   entities/registration-attempt.entity.ts
   filters/registration-validation.filter.ts   audits 400 from the ValidationPipe
-  interfaces/role-assigner.interface.ts       ROLE_ASSIGNER token for the future RBAC module
+  interfaces/role-assigner.interface.ts       ROLE_ASSIGNER token, provided by RBAC's UserRolesService
   utils/normalize.ts (password policy), utils/time.ts
   templates/confirmation-email.ts   subject + text of the OTP / link emails
 ```

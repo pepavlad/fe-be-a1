@@ -91,3 +91,10 @@ export interface GrantView {
   createdAt: Date;
   updatedAt: Date;
 }
+
+/** A user's role assignments; never any user profile field. */
+export interface UserRolesView {
+  userId: string;
+  /** Sorted. */
+  roleIds: string[];
+}

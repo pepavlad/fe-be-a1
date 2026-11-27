@@ -5,6 +5,7 @@ import { ActionListField } from '@/modules/rbac/dto/rbac-fields';
 import { GrantDto } from '@/modules/rbac/dto/grant.dto';
 import { PermissionDto } from '@/modules/rbac/dto/permission.dto';
 import { RoleDto } from '@/modules/rbac/dto/role.dto';
+import { UserRolesDto } from '@/modules/rbac/dto/user-roles.dto';
 
 async function check<T extends object>(
   cls: new () => T,
@@ -190,4 +191,45 @@ describe('GrantDto', () => {
     });
     expect(errors.sort()).toEqual(['permissionId', 'roleId']);
   });
+});
+
+describe('UserRolesDto', () => {
+  const ID = '5f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b13';
+  const uuid = (i: number) =>
+    `00000000-0000-4000-8000-${i.toString(16).padStart(12, '0')}`;
+
+  it('accepts [] and lowercases the ids', async () => {
+    expect((await check(UserRolesDto, { roleIds: [] })).errors).toEqual([]);
+    const { value, errors } = await check(UserRolesDto, {
+      roleIds: [ID.toUpperCase()],
+    });
+    expect(errors).toEqual([]);
+    expect(value.roleIds).toEqual([ID]);
+  });
+
+  it('rejects one uuid in upper and lower case as a duplicate', async () => {
+    const { errors } = await check(UserRolesDto, {
+      roleIds: [ID, ID.toUpperCase()],
+    });
+    expect(errors).toEqual(['roleIds']);
+  });
+
+  it('accepts 64 ids, rejects 65', async () => {
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => uuid(i));
+    expect((await check(UserRolesDto, { roleIds: ids(64) })).errors).toEqual(
+      [],
+    );
+    expect((await check(UserRolesDto, { roleIds: ids(65) })).errors).toEqual([
+      'roleIds',
+    ]);
+  });
+
+  it.each([undefined, null, 'x', [42], ['not-a-uuid']])(
+    'rejects roleIds %j',
+    async (roleIds) => {
+      expect((await check(UserRolesDto, { roleIds })).errors).toEqual([
+        'roleIds',
+      ]);
+    },
+  );
 });

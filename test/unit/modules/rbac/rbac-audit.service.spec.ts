@@ -149,4 +149,17 @@ describe('RbacAuditService', () => {
       },
     ]);
   });
+
+  it('warns on a missing default role with the user id only', () => {
+    audit.defaultRoleMissing('u1');
+
+    expect(parsed(warn)).toEqual([
+      {
+        event: 'rbac.default_role_missing',
+        outcome: 'failure',
+        userId: 'u1',
+        role: 'user',
+      },
+    ]);
+  });
 });

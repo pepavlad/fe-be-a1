@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import { USER_ROLE } from './rbac.constants';
 import { AdminOperation, EntityType } from './rbac.types';
 
 type Outcome = 'success' | 'failure';
@@ -92,6 +93,14 @@ export class RbacAuditService {
     this.write('log', 'rbac.policy_version_changed', 'success', {
       policyVersion: version,
       source,
+    });
+  }
+
+  /** Activation found no default role to assign (e.g. the policy is not bootstrapped). */
+  defaultRoleMissing(userId: string): void {
+    this.write('warn', 'rbac.default_role_missing', 'failure', {
+      userId,
+      role: USER_ROLE,
     });
   }
 

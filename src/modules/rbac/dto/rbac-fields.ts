@@ -7,15 +7,25 @@ import {
   IsArray,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
 } from 'class-validator';
 
-import { ACTIONS_MAX, DESCRIPTION_MAX, NAME_PATTERN } from '../rbac.constants';
+import {
+  ACTIONS_MAX,
+  DESCRIPTION_MAX,
+  NAME_PATTERN,
+  ROLE_IDS_MAX,
+} from '../rbac.constants';
 
 /** Trim + lowercase; anything but a string is left for the validators to reject. */
 const normaliseName = (value: unknown): unknown =>
   typeof value === 'string' ? value.trim().toLowerCase() : value;
+
+/** Lowercases a UUID string (the database returns them lowercase); anything else is left for the validators. */
+export const lowercaseId = (value: unknown): unknown =>
+  typeof value === 'string' ? value.toLowerCase() : value;
 
 /** Role / permission name: trimmed, lowercased, then `NAME_PATTERN`. */
 export function NameField(): PropertyDecorator {
@@ -59,5 +69,18 @@ export function ActionListField(opts: {
     ArrayUnique(),
     IsString({ each: true }),
     Matches(NAME_PATTERN, { each: true }),
+  );
+}
+
+/** List of role ids: UUIDs, lowercased before the uniqueness check, at most `ROLE_IDS_MAX`; `[]` allowed. */
+export function RoleIdListField(): PropertyDecorator {
+  return applyDecorators(
+    Transform(({ value }: { value: unknown }) =>
+      Array.isArray(value) ? value.map(lowercaseId) : value,
+    ),
+    IsArray(),
+    ArrayMaxSize(ROLE_IDS_MAX),
+    ArrayUnique(),
+    IsUUID(undefined, { each: true }),
   );
 }

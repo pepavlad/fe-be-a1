@@ -1,6 +1,7 @@
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { DataSource } from 'typeorm';
 
+import { ConfigService } from '@/core/config/config.service';
 import { PolicyStateService } from '@/modules/rbac/policy-state.service';
 import { PolicyService } from '@/modules/rbac/policy.service';
 import { RbacBootstrapService } from '@/modules/rbac/rbac-bootstrap.service';
@@ -11,9 +12,11 @@ import { UserStatus } from '@/modules/users/users.types';
 import {
   captureLogs,
   createE2eApp,
+  installConfigOverrides,
   jsonPost,
   truncateAll,
 } from '../utils/e2e-app';
+import { otpFrom } from '../utils/mail';
 import {
   bootstrapWithAdmin,
   createSession,
@@ -42,6 +45,26 @@ const rolesOf = async (ds: DataSource, userId: string): Promise<string[]> =>
       [userId],
     )
   ).map((r) => r.name);
+
+type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+
+/** Request with the session cookie; a JSON body when `payload` is given. */
+const adminRequest = (
+  app: NestFastifyApplication,
+  method: Method,
+  url: string,
+  cookie: string,
+  payload?: unknown,
+) =>
+  app.inject({
+    method,
+    url,
+    headers:
+      payload === undefined
+        ? { cookie }
+        : { cookie, 'content-type': 'application/json' },
+    payload: payload === undefined ? undefined : JSON.stringify(payload),
+  });
 
 describe('RBAC schema (e2e)', () => {
   let app: NestFastifyApplication;
@@ -474,20 +497,11 @@ describe('RBAC roles API (e2e)', () => {
   const UNKNOWN = '3f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b11';
 
   const send = (
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    method: Method,
     url: string,
     cookie: string,
     payload?: unknown,
-  ) =>
-    app.inject({
-      method,
-      url,
-      headers:
-        payload === undefined
-          ? { cookie }
-          : { cookie, 'content-type': 'application/json' },
-      payload: payload === undefined ? undefined : JSON.stringify(payload),
-    });
+  ) => adminRequest(app, method, url, cookie, payload);
 
   beforeAll(async () => {
     ({ app, dataSource } = await createE2eApp({
@@ -598,8 +612,9 @@ describe('RBAC roles API (e2e)', () => {
   });
 
   it('delete of the user role while assigned → 409 in_use', async () => {
+    // Registration after the bootstrap assigns `user`.
     const plain = await createSession(app, 'plain@example.com');
-    await grantRole(dataSource, plain.userId, 'user');
+    expect(await rolesOf(dataSource, plain.userId)).toEqual(['user']);
     const v = await version(dataSource);
 
     const res = await send(
@@ -700,20 +715,11 @@ describe('RBAC permissions API (e2e)', () => {
   const BASE = '/admin/rbac/permissions';
 
   const send = (
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    method: Method,
     url: string,
     cookie: string,
     payload?: unknown,
-  ) =>
-    app.inject({
-      method,
-      url,
-      headers:
-        payload === undefined
-          ? { cookie }
-          : { cookie, 'content-type': 'application/json' },
-      payload: payload === undefined ? undefined : JSON.stringify(payload),
-    });
+  ) => adminRequest(app, method, url, cookie, payload);
 
   interface PermissionBody {
     id: string;
@@ -894,8 +900,9 @@ describe('RBAC permissions API (e2e)', () => {
 
   it('action added later is covered by all-actions grants, not by explicit ones', async () => {
     const users = await byName('users');
+    // Registration after the bootstrap assigns `user`.
     const plain = await createSession(app, 'plain@example.com');
-    await grantRole(dataSource, plain.userId, 'user');
+    expect(await rolesOf(dataSource, plain.userId)).toEqual(['user']);
     const policy = app.get(PolicyService);
 
     const res = await send('PUT', `${BASE}/${users.id}`, admin.cookie, {
@@ -1021,20 +1028,11 @@ describe('RBAC grants API (e2e)', () => {
   const UNKNOWN = '3f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b11';
 
   const send = (
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    method: Method,
     url: string,
     cookie: string,
     payload?: unknown,
-  ) =>
-    app.inject({
-      method,
-      url,
-      headers:
-        payload === undefined
-          ? { cookie }
-          : { cookie, 'content-type': 'application/json' },
-      payload: payload === undefined ? undefined : JSON.stringify(payload),
-    });
+  ) => adminRequest(app, method, url, cookie, payload);
 
   interface GrantBody {
     id: string;
@@ -1400,5 +1398,327 @@ describe('RBAC grants API (e2e)', () => {
       actions: ['secret-action'],
     });
     expect(logs.join('\n')).not.toContain('secret-action');
+  });
+});
+
+describe('RBAC user roles (e2e)', () => {
+  let app: NestFastifyApplication;
+  let dataSource: DataSource;
+  let config: ConfigService;
+  let logs: string[];
+  let mails: { to: string; text: string }[];
+
+  const BASE = '/admin/rbac/users';
+  const UNKNOWN = '3f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b11';
+  const PASSWORD = 'abcdefg1';
+
+  const send = (
+    method: Method,
+    url: string,
+    cookie: string,
+    payload?: unknown,
+  ) => adminRequest(app, method, url, cookie, payload);
+  const rolesUrl = (userId: string) => `${BASE}/${userId}/roles`;
+  const register = (email: string) =>
+    jsonPost(app)('/registration', { email, password: PASSWORD });
+  const probe = (cookie: string) =>
+    app.inject({
+      method: 'GET',
+      url: '/probe/docs/known',
+      headers: { cookie },
+    });
+
+  const adminRows = async (): Promise<number> =>
+    Number(
+      (
+        await dataSource.query<{ n: string }[]>(
+          `SELECT count(*) AS n FROM user_roles ur
+             JOIN roles r ON r.id = ur.role_id WHERE r.name = 'admin'`,
+        )
+      )[0].n,
+    );
+
+  /**
+   * Holds the policy-state row lock from a separate connection, so concurrent
+   * writers queue on it in a known order. `waiters(n)` resolves once `n`
+   * sessions are blocked on a lock.
+   */
+  let releaseHeld: (() => Promise<void>) | null = null;
+
+  async function holdPolicyLock() {
+    const holder = dataSource.createQueryRunner();
+    await holder.connect();
+    await holder.startTransaction();
+    await holder.query(
+      'SELECT 1 FROM rbac_policy_state WHERE id = 1 FOR UPDATE',
+    );
+    const release = async (): Promise<void> => {
+      if (releaseHeld === null) return;
+      releaseHeld = null;
+      await holder.commitTransaction();
+      await holder.release();
+    };
+    releaseHeld = release;
+    return {
+      async waiters(n: number): Promise<void> {
+        for (let i = 0; i < 400; i++) {
+          const [row] = await dataSource.query<{ n: number }[]>(
+            `SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+          );
+          if (row.n >= n) return;
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error(`fewer than ${n} sessions waiting on a lock`);
+      },
+      release,
+    };
+  }
+
+  beforeAll(async () => {
+    ({ app, dataSource, config } = await createE2eApp({
+      mailer: {
+        send: (m) => {
+          mails.push(m);
+          return Promise.resolve();
+        },
+      },
+      extraImports: [ProbeModule],
+    }));
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  beforeEach(async () => {
+    logs = [];
+    mails = [];
+    captureLogs(logs);
+    await truncateAll(dataSource);
+    await resetRbac(dataSource);
+  });
+
+  afterEach(async () => {
+    // A failed test must not leave the lock held for the next TRUNCATE.
+    await releaseHeld?.();
+    jest.restoreAllMocks();
+  });
+
+  it('registration with confirmation off gives the user role', async () => {
+    const admin = await bootstrapWithAdmin(app, dataSource);
+    const v = await version(dataSource);
+
+    const reg = await register('new@example.com');
+    expect(reg.statusCode).toBe(201);
+    const userId = reg.json<{ id: string }>().id;
+
+    expect(await version(dataSource)).toBe(v + 1);
+    const res = await send('GET', rolesUrl(userId), admin.cookie);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      userId,
+      roleIds: [await roleIdByName(dataSource, 'user')],
+    });
+  });
+
+  it('registration with OTP confirmation gives the role on confirm, not before', async () => {
+    const admin = await bootstrapWithAdmin(app, dataSource);
+    installConfigOverrides(config, () => ({
+      REGISTRATION_CONFIRMATION_ENABLED: 'true',
+      REGISTRATION_CONFIRMATION_METHOD: 'otp',
+    }));
+    const v = await version(dataSource);
+
+    const reg = await register('pending@example.com');
+    expect(reg.statusCode).toBe(202);
+    const { attemptId } = reg.json<{ attemptId: string }>();
+    const userId = (
+      await dataSource.query<{ id: string }[]>(
+        `SELECT id FROM users WHERE email = 'pending@example.com'`,
+      )
+    )[0].id;
+
+    const before = await send('GET', rolesUrl(userId), admin.cookie);
+    expect(before.json()).toEqual({ userId, roleIds: [] });
+    expect(await version(dataSource)).toBe(v);
+
+    const code = otpFrom(mails[mails.length - 1].text);
+    const confirm = await jsonPost(app)('/registration/confirm/otp', {
+      attemptId,
+      code,
+    });
+    expect(confirm.statusCode).toBe(200);
+
+    const after = await send('GET', rolesUrl(userId), admin.cookie);
+    expect(after.json()).toEqual({
+      userId,
+      roleIds: [await roleIdByName(dataSource, 'user')],
+    });
+    expect(await version(dataSource)).toBe(v + 1);
+  });
+
+  it.each(['registration', 'bootstrap'] as const)(
+    'bootstrap and a concurrent activation give the user role once (%s takes the lock first)',
+    async (first) => {
+      const { userId: adminId } = await createSession(app, 'admin@example.com');
+      const lock = await holdPolicyLock();
+      const bootstrap = () => app.get(RbacBootstrapService).run(adminId);
+
+      let outcome: Promise<string>;
+      let reg: ReturnType<typeof register>;
+      if (first === 'registration') {
+        reg = register('racer@example.com');
+        await lock.waiters(1);
+        outcome = bootstrap();
+      } else {
+        outcome = bootstrap();
+        await lock.waiters(1);
+        reg = register('racer@example.com');
+      }
+      await lock.waiters(2);
+      await lock.release();
+
+      expect(await outcome).toBe('bootstrapped');
+      const res = await reg;
+      expect(res.statusCode).toBe(201);
+      const userId = res.json<{ id: string }>().id;
+      expect(await rolesOf(dataSource, userId)).toEqual(['user']);
+      expect(await rolesOf(dataSource, adminId)).toEqual(['admin']);
+    },
+    15_000,
+  );
+
+  it('PUT [] removes every role → next probe request 403 with the same cookie', async () => {
+    const admin = await bootstrapWithAdmin(app, dataSource);
+    await insertPermission(dataSource, 'docs', ['read']);
+    await insertRole(dataSource, 'reader');
+    await insertGrant(dataSource, { role: 'reader', permission: 'docs' });
+    const user = await createSession(app, 'reader@example.com');
+    await grantRole(dataSource, user.userId, 'reader');
+    expect((await probe(user.cookie)).statusCode).toBe(200);
+    const v = await version(dataSource);
+
+    const res = await send('PUT', rolesUrl(user.userId), admin.cookie, {
+      roleIds: [],
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ userId: user.userId, roleIds: [] });
+    expect(await rolesOf(dataSource, user.userId)).toEqual([]);
+    expect(await version(dataSource)).toBe(v + 1);
+
+    const denied = await probe(user.cookie);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toMatchObject({ code: 'forbidden' });
+  });
+
+  it('PUT replaces the set, accepts upper-case ids and returns them sorted', async () => {
+    const admin = await bootstrapWithAdmin(app, dataSource);
+    const user = await createSession(app, 'member@example.com');
+    const ids = [
+      await insertRole(dataSource, 'editor'),
+      await insertRole(dataSource, 'viewer'),
+    ];
+
+    const res = await send('PUT', rolesUrl(user.userId), admin.cookie, {
+      roleIds: ids.map((id) => id.toUpperCase()),
+    });
+    expect(res.statusCode).toBe(200);
+    expect(Object.keys(res.json<object>()).sort()).toEqual([
+      'roleIds',
+      'userId',
+    ]);
+    expect(res.json()).toEqual({ userId: user.userId, roleIds: ids.sort() });
+    expect(res.body).not.toContain('member@example.com');
+    expect(await rolesOf(dataSource, user.userId)).toEqual([
+      'editor',
+      'viewer',
+    ]);
+  });
+
+  it('admin removing their own admin role while another admin exists → 200; when last → 409 last_admin, roles unchanged', async () => {
+    const a = await bootstrapWithAdmin(app, dataSource);
+    const b = await createSession(app, 'b@example.com');
+    await grantRole(dataSource, b.userId, 'admin');
+    const userRole = await roleIdByName(dataSource, 'user');
+
+    const own = await send('PUT', rolesUrl(a.userId), a.cookie, {
+      roleIds: [userRole],
+    });
+    expect(own.statusCode).toBe(200);
+    expect(own.json()).toEqual({ userId: a.userId, roleIds: [userRole] });
+
+    const v = await version(dataSource);
+    const last = await send('PUT', rolesUrl(b.userId), b.cookie, {
+      roleIds: [],
+    });
+    expect(last.statusCode).toBe(409);
+    expect(last.json()).toMatchObject({ code: 'last_admin' });
+    expect(await rolesOf(dataSource, b.userId)).toEqual(['admin', 'user']);
+    expect(await version(dataSource)).toBe(v);
+  });
+
+  it('parallel removals keep one admin', async () => {
+    const a = await bootstrapWithAdmin(app, dataSource);
+    const b = await createSession(app, 'b@example.com');
+    await grantRole(dataSource, b.userId, 'admin');
+    expect(await adminRows()).toBe(2);
+
+    // Both pass the guard as admins, then queue on the policy lock.
+    const lock = await holdPolicyLock();
+    const requests = Promise.all([
+      send('PUT', rolesUrl(b.userId), a.cookie, { roleIds: [] }),
+      send('PUT', rolesUrl(a.userId), b.cookie, { roleIds: [] }),
+    ]);
+    await lock.waiters(2);
+    await lock.release();
+
+    const results = await requests;
+    expect(results.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(results.find((r) => r.statusCode === 409)?.json()).toMatchObject({
+      code: 'last_admin',
+    });
+    expect(await adminRows()).toBe(1);
+  });
+
+  it('unknown user → 404; unknown role id → 404; bad input → 400', async () => {
+    const admin = await bootstrapWithAdmin(app, dataSource);
+    const user = await createSession(app, 'member@example.com');
+    const userRole = await roleIdByName(dataSource, 'user');
+    const v = await version(dataSource);
+
+    for (const res of [
+      await send('GET', rolesUrl(UNKNOWN), admin.cookie),
+      await send('PUT', rolesUrl(UNKNOWN), admin.cookie, { roleIds: [] }),
+      await send('PUT', rolesUrl(user.userId), admin.cookie, {
+        roleIds: [userRole, UNKNOWN],
+      }),
+    ]) {
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ code: 'not_found' });
+    }
+    for (const res of [
+      await send('GET', rolesUrl('not-a-uuid'), admin.cookie),
+      await send('PUT', rolesUrl(user.userId), admin.cookie, {
+        roleIds: [userRole, userRole.toUpperCase()],
+      }),
+      await send('PUT', rolesUrl(user.userId), admin.cookie, {}),
+    ]) {
+      expect(res.statusCode).toBe(400);
+    }
+    expect(await rolesOf(dataSource, user.userId)).toEqual(['user']);
+    expect(await version(dataSource)).toBe(v);
+  });
+
+  it('non-admin → 403 before lookup', async () => {
+    await bootstrapWithAdmin(app, dataSource);
+    const user = await createSession(app, 'member@example.com');
+    for (const res of [
+      await send('GET', rolesUrl(UNKNOWN), user.cookie),
+      await send('PUT', rolesUrl(user.userId), user.cookie, { roleIds: [] }),
+    ]) {
+      expect(res.statusCode).toBe(403);
+    }
+    expect(await rolesOf(dataSource, user.userId)).toEqual(['user']);
   });
 });
