@@ -67,3 +67,14 @@ declare module 'fastify' {
     rbacOperation?: string;
   }
 }
+
+/** The only permission fields an admin response carries. */
+export interface PermissionView {
+  id: string;
+  name: string;
+  description: string | null;
+  /** Sorted. */
+  actions: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}

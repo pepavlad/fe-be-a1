@@ -2,6 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 import { ActionListField } from '@/modules/rbac/dto/rbac-fields';
+import { PermissionDto } from '@/modules/rbac/dto/permission.dto';
 import { RoleDto } from '@/modules/rbac/dto/role.dto';
 
 async function check<T extends object>(
@@ -116,5 +117,35 @@ describe('ActionListField', () => {
     expect((await check(OptionalActionsDto, { actions: [] })).errors).toEqual(
       [],
     );
+  });
+});
+
+describe('PermissionDto', () => {
+  it("normalises ' Read ' to 'read'", async () => {
+    const { value, errors } = await check(PermissionDto, {
+      name: ' Docs ',
+      actions: [' Read '],
+    });
+    expect(errors).toEqual([]);
+    expect(value.name).toBe('docs');
+    expect(value.actions).toEqual(['read']);
+  });
+
+  it('rejects duplicate (after normalisation), empty and 65 actions', async () => {
+    for (const actions of [
+      ['Read', 'read'],
+      [],
+      Array.from({ length: 65 }, (_, i) => `a${i}`),
+    ]) {
+      expect(
+        (await check(PermissionDto, { name: 'docs', actions })).errors,
+      ).toEqual(['actions']);
+    }
+  });
+
+  it('requires actions', async () => {
+    expect((await check(PermissionDto, { name: 'docs' })).errors).toEqual([
+      'actions',
+    ]);
   });
 });

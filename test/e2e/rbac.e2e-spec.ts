@@ -690,3 +690,275 @@ describe('RBAC roles API (e2e)', () => {
     expect(logs.join('\n')).not.toContain(admin.cookie.split('=')[1]);
   });
 });
+
+describe('RBAC permissions API (e2e)', () => {
+  let app: NestFastifyApplication;
+  let dataSource: DataSource;
+  let logs: string[];
+  let admin: { userId: string; cookie: string };
+
+  const BASE = '/admin/rbac/permissions';
+
+  const send = (
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    url: string,
+    cookie: string,
+    payload?: unknown,
+  ) =>
+    app.inject({
+      method,
+      url,
+      headers:
+        payload === undefined
+          ? { cookie }
+          : { cookie, 'content-type': 'application/json' },
+      payload: payload === undefined ? undefined : JSON.stringify(payload),
+    });
+
+  interface PermissionBody {
+    id: string;
+    name: string;
+    description: string | null;
+    actions: string[];
+  }
+
+  const byName = async (name: string): Promise<PermissionBody> => {
+    const list = (await send('GET', BASE, admin.cookie)).json<
+      PermissionBody[]
+    >();
+    const found = list.find((p) => p.name === name);
+    if (found === undefined) throw new Error(`no permission ${name}`);
+    return found;
+  };
+
+  const actionsInDb = async (name: string): Promise<string[]> =>
+    (
+      await dataSource.query<{ name: string }[]>(
+        `SELECT pa.name FROM permission_actions pa
+           JOIN permissions p ON p.id = pa.permission_id
+          WHERE p.name = $1 ORDER BY pa.name`,
+        [name],
+      )
+    ).map((r) => r.name);
+
+  beforeAll(async () => {
+    ({ app, dataSource } = await createE2eApp({
+      mailer: { send: () => Promise.resolve() },
+    }));
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  beforeEach(async () => {
+    logs = [];
+    captureLogs(logs);
+    await truncateAll(dataSource);
+    await resetRbac(dataSource);
+    admin = await bootstrapWithAdmin(app, dataSource);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('create returns sorted normalised actions', async () => {
+    const v0 = await version(dataSource);
+    const res = await send('POST', BASE, admin.cookie, {
+      name: ' Reports ',
+      description: ' Monthly ',
+      actions: [' Write ', 'READ', 'export'],
+    });
+    expect(res.statusCode).toBe(201);
+    const body = res.json<Record<string, unknown>>();
+    expect(Object.keys(body).sort()).toEqual([
+      'actions',
+      'createdAt',
+      'description',
+      'id',
+      'name',
+      'updatedAt',
+    ]);
+    expect(body).toMatchObject({
+      name: 'reports',
+      description: 'Monthly',
+      actions: ['export', 'read', 'write'],
+    });
+    expect(await version(dataSource)).toBe(v0 + 1);
+    expect(await byName('reports')).toMatchObject({
+      actions: ['export', 'read', 'write'],
+    });
+    expect(
+      logs.some(
+        (l) =>
+          l.includes('"event":"rbac.admin_change"') &&
+          l.includes('"operation":"permission.create"'),
+      ),
+    ).toBe(true);
+  });
+
+  it('a 400 on an admin route is audited', async () => {
+    const v = await version(dataSource);
+    const res = await send('POST', BASE, admin.cookie, {
+      name: 'reports',
+      actions: ['Read', 'read'],
+    });
+    expect(res.statusCode).toBe(400);
+    expect(await version(dataSource)).toBe(v);
+    expect(
+      logs.some(
+        (l) =>
+          l.includes('"event":"rbac.admin_rejected"') &&
+          l.includes('"operation":"PermissionsController.create"') &&
+          l.includes('"status":400'),
+      ),
+    ).toBe(true);
+  });
+
+  it('replace updates fields and the action set; delete removes it', async () => {
+    const created = (
+      await send('POST', BASE, admin.cookie, {
+        name: 'reports',
+        actions: ['read', 'write'],
+      })
+    ).json<PermissionBody>();
+    const v = await version(dataSource);
+
+    const res = await send('PUT', `${BASE}/${created.id}`, admin.cookie, {
+      name: 'docs2',
+      description: 'd',
+      actions: ['write', 'archive'],
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      id: created.id,
+      name: 'docs2',
+      description: 'd',
+      actions: ['archive', 'write'],
+    });
+    expect(await actionsInDb('docs2')).toEqual(['archive', 'write']);
+    expect(await version(dataSource)).toBe(v + 1);
+
+    const del = await send('DELETE', `${BASE}/${created.id}`, admin.cookie);
+    expect(del.statusCode).toBe(204);
+    expect(await actionsInDb('docs2')).toEqual([]);
+    expect(await version(dataSource)).toBe(v + 2);
+  });
+
+  it('action added later is covered by all-actions grants, not by explicit ones', async () => {
+    const users = await byName('users');
+    const plain = await createSession(app, 'plain@example.com');
+    await grantRole(dataSource, plain.userId, 'user');
+    const policy = app.get(PolicyService);
+
+    const res = await send('PUT', `${BASE}/${users.id}`, admin.cookie, {
+      name: 'users',
+      description: users.description ?? undefined,
+      actions: [...users.actions, 'export'],
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<PermissionBody>().actions).toContain('export');
+
+    await expect(
+      policy.authorize(admin.userId, 'users', 'export'),
+    ).resolves.not.toThrow();
+    await expect(
+      policy.authorize(plain.userId, 'users', 'export'),
+    ).rejects.toBeInstanceOf(AccessDeniedError);
+  });
+
+  it('removing users.read (used by the explicit user grant) → 409 action_in_use; data and version unchanged', async () => {
+    const users = await byName('users');
+    const v = await version(dataSource);
+
+    const res = await send('PUT', `${BASE}/${users.id}`, admin.cookie, {
+      name: 'renamed',
+      actions: users.actions.filter((a) => a !== 'read'),
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'action_in_use' });
+    expect(await version(dataSource)).toBe(v);
+    expect(await byName('users')).toMatchObject({ actions: users.actions });
+  });
+
+  it('an action only all-actions grants cover can be removed', async () => {
+    const users = await byName('users');
+    const res = await send('PUT', `${BASE}/${users.id}`, admin.cookie, {
+      name: 'users',
+      actions: users.actions.filter((a) => a !== 'list'),
+    });
+    expect(res.statusCode).toBe(200);
+    expect((await byName('users')).actions).not.toContain('list');
+  });
+
+  it('renaming rbac or removing manage → 409 last_admin; rollback leaves name, actions and version as before', async () => {
+    const rbac = await byName('rbac');
+    const v = await version(dataSource);
+
+    const rename = await send('PUT', `${BASE}/${rbac.id}`, admin.cookie, {
+      name: 'rbac2',
+      actions: rbac.actions,
+    });
+    expect(rename.statusCode).toBe(409);
+    expect(rename.json()).toMatchObject({ code: 'last_admin' });
+
+    const drop = await send('PUT', `${BASE}/${rbac.id}`, admin.cookie, {
+      name: 'rbac',
+      actions: ['other'],
+    });
+    expect(drop.statusCode).toBe(409);
+    expect(drop.json()).toMatchObject({ code: 'last_admin' });
+
+    expect(await version(dataSource)).toBe(v);
+    expect(await byName('rbac')).toMatchObject({
+      id: rbac.id,
+      actions: rbac.actions,
+    });
+    expect(await actionsInDb('rbac2')).toEqual([]);
+  });
+
+  it('delete with grants → 409 in_use; duplicate name → 409 name_taken', async () => {
+    const users = await byName('users');
+    const v = await version(dataSource);
+
+    const del = await send('DELETE', `${BASE}/${users.id}`, admin.cookie);
+    expect(del.statusCode).toBe(409);
+    expect(del.json()).toMatchObject({ code: 'in_use' });
+
+    const dup = await send('POST', BASE, admin.cookie, {
+      name: ' Users ',
+      actions: ['read'],
+    });
+    expect(dup.statusCode).toBe(409);
+    expect(dup.json()).toMatchObject({ code: 'name_taken' });
+
+    expect(await version(dataSource)).toBe(v);
+    expect(await byName('users')).toMatchObject({ actions: users.actions });
+  });
+
+  it('unknown id → 404; non-admin → 403; logs never contain the description', async () => {
+    const UNKNOWN = '3f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b11';
+    for (const res of [
+      await send('PUT', `${BASE}/${UNKNOWN}`, admin.cookie, {
+        name: 'x',
+        actions: ['a'],
+      }),
+      await send('DELETE', `${BASE}/${UNKNOWN}`, admin.cookie),
+    ]) {
+      expect(res.statusCode).toBe(404);
+    }
+    const plain = await createSession(app, 'plain@example.com');
+    expect((await send('GET', BASE, plain.cookie)).statusCode).toBe(403);
+
+    await send('POST', BASE, admin.cookie, {
+      name: 'secretperm',
+      description: 'secret-desc',
+      actions: ['read'],
+    });
+    await send('POST', BASE, admin.cookie, {
+      name: 'secretperm',
+      description: 'secret-desc',
+      actions: ['read'],
+    });
+    expect(logs.join('\n')).not.toContain('secret-desc');
+  });
+});
