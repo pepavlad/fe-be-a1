@@ -14,9 +14,12 @@ import { Role } from './entities/role.entity';
 import { UserRole } from './entities/user-role.entity';
 import { AccessGuard } from './guards/access.guard';
 import { PolicyStateService } from './policy-state.service';
+import { PolicyWriter } from './policy-writer.service';
 import { PolicyService } from './policy.service';
 import { RbacAuditService } from './rbac-audit.service';
 import { RbacBootstrapService } from './rbac-bootstrap.service';
+import { RolesController } from './roles.controller';
+import { RolesService } from './roles.service';
 
 /** Registers `AccessGuard` globally: every route not `@Public()` needs a `@RequirePermission`. */
 @Module({
@@ -33,11 +36,14 @@ import { RbacBootstrapService } from './rbac-bootstrap.service';
     UsersModule,
     AuthModule,
   ],
+  controllers: [RolesController],
   providers: [
     PolicyStateService,
     PolicyService,
     RbacAuditService,
     RbacBootstrapService,
+    PolicyWriter,
+    RolesService,
     { provide: APP_GUARD, useClass: AccessGuard },
   ],
 })

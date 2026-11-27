@@ -37,7 +37,7 @@ class BareController {
 type Handler = (...args: never[]) => unknown;
 
 function setup() {
-  const request: { userId?: string } = {};
+  const request: { userId?: string; rbacOperation?: string } = {};
   const csrf = { canActivate: jest.fn().mockReturnValue(true) };
   const accessToken = {
     canActivate: jest.fn(() => {
@@ -94,6 +94,17 @@ describe('AccessGuard', () => {
     expect(f.csrf.canActivate).not.toHaveBeenCalled();
     expect(f.accessToken.canActivate).not.toHaveBeenCalled();
     expect(f.policy.authorize).not.toHaveBeenCalled();
+  });
+
+  it('names the operation on the request before CSRF, for the admin filter', async () => {
+    const f = setup();
+    f.csrf.canActivate.mockImplementation(() => {
+      throw new CsrfRejectedError();
+    });
+
+    await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+
+    expect(f.request.rbacOperation).toBe('DocsController.read');
   });
 
   it('CSRF rejection stops before the access token', async () => {

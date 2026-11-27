@@ -463,3 +463,230 @@ describe('RBAC access guard (e2e)', () => {
     expect(probeCalls.count).toBe(0);
   });
 });
+
+describe('RBAC roles API (e2e)', () => {
+  let app: NestFastifyApplication;
+  let dataSource: DataSource;
+  let logs: string[];
+  let admin: { userId: string; cookie: string };
+
+  const BASE = '/admin/rbac/roles';
+  const UNKNOWN = '3f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b11';
+
+  const send = (
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    url: string,
+    cookie: string,
+    payload?: unknown,
+  ) =>
+    app.inject({
+      method,
+      url,
+      headers:
+        payload === undefined
+          ? { cookie }
+          : { cookie, 'content-type': 'application/json' },
+      payload: payload === undefined ? undefined : JSON.stringify(payload),
+    });
+
+  beforeAll(async () => {
+    ({ app, dataSource } = await createE2eApp({
+      mailer: { send: () => Promise.resolve() },
+    }));
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  beforeEach(async () => {
+    logs = [];
+    captureLogs(logs);
+    await truncateAll(dataSource);
+    await resetRbac(dataSource);
+    admin = await bootstrapWithAdmin(app, dataSource);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('CRUD round trip', async () => {
+    const v0 = await version(dataSource);
+
+    const created = await send('POST', BASE, admin.cookie, {
+      name: ' Editor ',
+      description: ' Edits things ',
+    });
+    expect(created.statusCode).toBe(201);
+    const role = created.json<Record<string, string | null>>();
+    expect(Object.keys(role).sort()).toEqual([
+      'createdAt',
+      'description',
+      'id',
+      'name',
+      'updatedAt',
+    ]);
+    expect(role).toMatchObject({ name: 'editor', description: 'Edits things' });
+    expect(await version(dataSource)).toBe(v0 + 1);
+
+    const list = await send('GET', BASE, admin.cookie);
+    expect(list.statusCode).toBe(200);
+    const names = list.json<{ name: string }[]>().map((r) => r.name);
+    expect(names).toEqual(expect.arrayContaining(['admin', 'user', 'editor']));
+    expect(await version(dataSource)).toBe(v0 + 1);
+
+    const replaced = await send('PUT', `${BASE}/${role.id}`, admin.cookie, {
+      name: 'writer',
+      description: '',
+    });
+    expect(replaced.statusCode).toBe(200);
+    const after = replaced.json<Record<string, string | null>>();
+    expect(after).toMatchObject({
+      id: role.id,
+      name: 'writer',
+      description: null,
+      createdAt: role.createdAt,
+    });
+    expect(new Date(after.updatedAt!).getTime()).toBeGreaterThan(
+      new Date(role.updatedAt!).getTime(),
+    );
+    expect(await version(dataSource)).toBe(v0 + 2);
+
+    const deleted = await send('DELETE', `${BASE}/${role.id}`, admin.cookie);
+    expect(deleted.statusCode).toBe(204);
+    expect(deleted.body).toBe('');
+    expect(await version(dataSource)).toBe(v0 + 3);
+    await expect(roleIdByName(dataSource, 'writer')).rejects.toThrow();
+
+    const changes = logs.filter(
+      (l) =>
+        l.includes('"event":"rbac.admin_change"') &&
+        l.includes(`"actorUserId":"${admin.userId}"`),
+    );
+    expect(changes.map((l) => /"operation":"([^"]+)"/.exec(l)?.[1])).toEqual([
+      'role.create',
+      'role.replace',
+      'role.delete',
+    ]);
+  });
+
+  it("' Editor ' after 'editor' → 409 name_taken; version unchanged", async () => {
+    expect(
+      (await send('POST', BASE, admin.cookie, { name: 'editor' })).statusCode,
+    ).toBe(201);
+    const v = await version(dataSource);
+
+    const dup = await send('POST', BASE, admin.cookie, { name: ' Editor ' });
+    expect(dup.statusCode).toBe(409);
+    expect(dup.json()).toMatchObject({ code: 'name_taken' });
+    expect(await version(dataSource)).toBe(v);
+
+    const userId = await roleIdByName(dataSource, 'user');
+    const rename = await send('PUT', `${BASE}/${userId}`, admin.cookie, {
+      name: 'EDITOR',
+    });
+    expect(rename.statusCode).toBe(409);
+    expect(rename.json()).toMatchObject({ code: 'name_taken' });
+    expect(await version(dataSource)).toBe(v);
+    expect(
+      logs.some(
+        (l) =>
+          l.includes('"event":"rbac.admin_rejected"') &&
+          l.includes('"operation":"RolesController.create"') &&
+          l.includes('"status":409'),
+      ),
+    ).toBe(true);
+  });
+
+  it('delete of the user role while assigned → 409 in_use', async () => {
+    const plain = await createSession(app, 'plain@example.com');
+    await grantRole(dataSource, plain.userId, 'user');
+    const v = await version(dataSource);
+
+    const res = await send(
+      'DELETE',
+      `${BASE}/${await roleIdByName(dataSource, 'user')}`,
+      admin.cookie,
+    );
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'in_use' });
+    expect(await version(dataSource)).toBe(v);
+  });
+
+  it('delete of a role assigned to a user but without grants → 409 in_use', async () => {
+    const plain = await createSession(app, 'plain@example.com');
+    const id = await insertRole(dataSource, 'member');
+    await grantRole(dataSource, plain.userId, 'member');
+
+    const res = await send('DELETE', `${BASE}/${id}`, admin.cookie);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'in_use' });
+  });
+
+  it('unknown id → 404; bad uuid → 400', async () => {
+    const v = await version(dataSource);
+    for (const res of [
+      await send('PUT', `${BASE}/${UNKNOWN}`, admin.cookie, { name: 'x' }),
+      await send('DELETE', `${BASE}/${UNKNOWN}`, admin.cookie),
+    ]) {
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ code: 'not_found' });
+    }
+    expect(
+      (await send('PUT', `${BASE}/not-a-uuid`, admin.cookie, { name: 'x' }))
+        .statusCode,
+    ).toBe(400);
+    expect(
+      (await send('DELETE', `${BASE}/not-a-uuid`, admin.cookie)).statusCode,
+    ).toBe(400);
+    expect(
+      (await send('POST', BASE, admin.cookie, { name: '1abc' })).statusCode,
+    ).toBe(400);
+    expect(await version(dataSource)).toBe(v);
+  });
+
+  it('non-admin gets 403 before validation and lookup', async () => {
+    const plain = await createSession(app, 'plain@example.com');
+
+    const bad = await send('PUT', `${BASE}/not-a-uuid`, plain.cookie, {});
+    expect(bad.statusCode).toBe(403);
+    expect(bad.json()).toMatchObject({ code: 'forbidden' });
+    const unknown = await send('PUT', `${BASE}/${UNKNOWN}`, plain.cookie, {});
+    expect(unknown.statusCode).toBe(403);
+
+    expect(
+      logs.filter(
+        (l) =>
+          l.includes('"event":"rbac.admin_rejected"') &&
+          l.includes(`"actorUserId":"${plain.userId}"`) &&
+          l.includes('"operation":"RolesController.replace"') &&
+          l.includes('"status":403'),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it('no session → 401, not audited as an admin rejection', async () => {
+    const res = await app.inject({ method: 'GET', url: BASE });
+    expect(res.statusCode).toBe(401);
+    expect(logs.some((l) => l.includes('rbac.admin_rejected'))).toBe(false);
+  });
+
+  it('logs never contain the description', async () => {
+    const created = await send('POST', BASE, admin.cookie, {
+      name: 'editor',
+      description: 'secret-desc',
+    });
+    expect(created.statusCode).toBe(201);
+    await send('POST', BASE, admin.cookie, {
+      name: 'editor',
+      description: 'secret-desc',
+    });
+    await send('POST', BASE, admin.cookie, {
+      name: '1bad',
+      description: 'secret-desc',
+    });
+
+    expect(logs.length).toBeGreaterThan(0);
+    expect(logs.join('\n')).not.toContain('secret-desc');
+    expect(logs.join('\n')).not.toContain(admin.cookie.split('=')[1]);
+  });
+});

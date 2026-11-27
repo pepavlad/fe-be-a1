@@ -42,10 +42,13 @@ export class AccessGuard implements CanActivate {
       return true;
     }
 
+    const request = context.switchToHttp().getRequest<FastifyRequest>();
+    const operation = `${context.getClass().name}.${context.getHandler().name}`;
+    request.rbacOperation = operation;
+
     this.csrf.canActivate(context);
     await this.accessToken.canActivate(context);
 
-    const operation = `${context.getClass().name}.${context.getHandler().name}`;
     const required = this.reflector.getAllAndOverride<
       RequiredPermission | undefined
     >(PERMISSION_KEY, targets);
@@ -56,7 +59,7 @@ export class AccessGuard implements CanActivate {
       throw new AccessDeniedError();
     }
 
-    const userId = context.switchToHttp().getRequest<FastifyRequest>().userId;
+    const userId = request.userId;
     if (userId === undefined) {
       this.logger.error(
         JSON.stringify({ event: 'rbac.user_missing', operation }),

@@ -47,3 +47,23 @@ export type EntityType =
   | 'grant'
   | 'user_roles'
   | 'policy';
+
+/** The only role fields an admin response carries. */
+export interface RoleView {
+  id: string;
+  name: string;
+  description: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /**
+     * `Controller.handler` of the route, set by `AccessGuard` before CSRF and
+     * the access token, so `RbacAdminFilter` can audit any rejection with it
+     * (an exception filter's host does not know the handler).
+     */
+    rbacOperation?: string;
+  }
+}

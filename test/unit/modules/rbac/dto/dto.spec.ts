@@ -1,0 +1,120 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+
+import { ActionListField } from '@/modules/rbac/dto/rbac-fields';
+import { RoleDto } from '@/modules/rbac/dto/role.dto';
+
+async function check<T extends object>(
+  cls: new () => T,
+  plain: unknown,
+): Promise<{ value: T; errors: string[] }> {
+  const value = plainToInstance(cls, plain);
+  const errors = (await validate(value)).map((e) => e.property);
+  return { value, errors };
+}
+
+class ActionsDto {
+  @ActionListField({ optional: false })
+  actions!: string[];
+}
+
+class OptionalActionsDto {
+  @ActionListField({ optional: true })
+  actions!: string[];
+}
+
+describe('RoleDto', () => {
+  it("normalises ' Editor ' to 'editor'", async () => {
+    const { value, errors } = await check(RoleDto, { name: ' Editor ' });
+    expect(errors).toEqual([]);
+    expect(value.name).toBe('editor');
+  });
+
+  it.each(['1abc', '', '   ', 'a'.repeat(65), 'a b', 'ünï'])(
+    'rejects the name %j',
+    async (name) => {
+      expect((await check(RoleDto, { name })).errors).toEqual(['name']);
+    },
+  );
+
+  it('accepts a 64-char name', async () => {
+    expect((await check(RoleDto, { name: 'a'.repeat(64) })).errors).toEqual([]);
+  });
+
+  it.each([42, null, ['a'], { a: 1 }, undefined])(
+    'rejects the non-string name %j',
+    async (name) => {
+      expect((await check(RoleDto, { name })).errors).toEqual(['name']);
+    },
+  );
+
+  it('rejects a 501-char description, accepts 500', async () => {
+    expect(
+      (await check(RoleDto, { name: 'a', description: 'd'.repeat(501) }))
+        .errors,
+    ).toEqual(['description']);
+    expect(
+      (await check(RoleDto, { name: 'a', description: 'd'.repeat(500) }))
+        .errors,
+    ).toEqual([]);
+  });
+
+  it('stores a blank description as null and trims the rest', async () => {
+    const blank = await check(RoleDto, { name: 'a', description: '  ' });
+    expect(blank.errors).toEqual([]);
+    expect(blank.value.description).toBeNull();
+    const text = await check(RoleDto, { name: 'a', description: ' x ' });
+    expect(text.value.description).toBe('x');
+  });
+
+  it('trims before measuring the description', async () => {
+    const { errors } = await check(RoleDto, {
+      name: 'a',
+      description: ` ${'d'.repeat(500)} `,
+    });
+    expect(errors).toEqual([]);
+  });
+
+  it('accepts a missing or null description, rejects a non-string', async () => {
+    expect((await check(RoleDto, { name: 'a' })).errors).toEqual([]);
+    expect(
+      (await check(RoleDto, { name: 'a', description: null })).errors,
+    ).toEqual([]);
+    expect(
+      (await check(RoleDto, { name: 'a', description: 5 })).errors,
+    ).toEqual(['description']);
+  });
+});
+
+describe('ActionListField', () => {
+  it('normalises each action', async () => {
+    const { value, errors } = await check(ActionsDto, {
+      actions: [' Read ', 'write'],
+    });
+    expect(errors).toEqual([]);
+    expect(value.actions).toEqual(['read', 'write']);
+  });
+
+  it('rejects empty, duplicated, invalid, non-string and too many actions', async () => {
+    for (const actions of [
+      [],
+      ['read', ' READ '],
+      ['1x'],
+      [5],
+      'read',
+      Array.from({ length: 65 }, (_, i) => `a${i}`),
+    ]) {
+      expect((await check(ActionsDto, { actions })).errors).toEqual([
+        'actions',
+      ]);
+    }
+  });
+
+  it('allows 64 actions, and an empty list when optional', async () => {
+    const many = Array.from({ length: 64 }, (_, i) => `a${i}`);
+    expect((await check(ActionsDto, { actions: many })).errors).toEqual([]);
+    expect((await check(OptionalActionsDto, { actions: [] })).errors).toEqual(
+      [],
+    );
+  });
+});
