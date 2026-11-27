@@ -27,3 +27,23 @@ export interface RequiredPermission {
   permission: string;
   action: string;
 }
+
+export type AdminOperation =
+  | 'role.create'
+  | 'role.replace'
+  | 'role.delete'
+  | 'permission.create'
+  | 'permission.replace'
+  | 'permission.delete'
+  | 'grant.create'
+  | 'grant.replace'
+  | 'grant.delete'
+  | 'user_roles.replace'
+  | 'bootstrap';
+
+export type EntityType =
+  | 'role'
+  | 'permission'
+  | 'grant'
+  | 'user_roles'
+  | 'policy';

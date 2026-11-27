@@ -25,3 +25,6 @@ export const USER_ROLE_ACTIONS = ['read', 'update', 'delete'] as const;
 
 /** The single `rbac_policy_state` row. */
 export const POLICY_STATE_ID = 1;
+
+/** Version reads per `authorize` call before giving up with 503. */
+export const AUTHORIZE_MAX_ATTEMPTS = 3;
