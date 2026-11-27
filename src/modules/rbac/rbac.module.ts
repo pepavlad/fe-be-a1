@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { AuthModule } from '@/modules/auth/auth.module';
 import { UsersModule } from '@/modules/users/users.module';
 
 import { GrantAction } from './entities/grant-action.entity';
@@ -10,11 +12,13 @@ import { Permission } from './entities/permission.entity';
 import { PolicyState } from './entities/policy-state.entity';
 import { Role } from './entities/role.entity';
 import { UserRole } from './entities/user-role.entity';
+import { AccessGuard } from './guards/access.guard';
 import { PolicyStateService } from './policy-state.service';
 import { PolicyService } from './policy.service';
 import { RbacAuditService } from './rbac-audit.service';
 import { RbacBootstrapService } from './rbac-bootstrap.service';
 
+/** Registers `AccessGuard` globally: every route not `@Public()` needs a `@RequirePermission`. */
 @Module({
   imports: [
     TypeOrmModule.forFeature([
@@ -27,12 +31,14 @@ import { RbacBootstrapService } from './rbac-bootstrap.service';
       UserRole,
     ]),
     UsersModule,
+    AuthModule,
   ],
   providers: [
     PolicyStateService,
     PolicyService,
     RbacAuditService,
     RbacBootstrapService,
+    { provide: APP_GUARD, useClass: AccessGuard },
   ],
 })
 export class RbacModule {}

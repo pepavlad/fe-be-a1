@@ -4,6 +4,7 @@ import * as jwt from 'jsonwebtoken';
 import type { Response as InjectResponse } from 'light-my-request';
 import { DataSource } from 'typeorm';
 
+import { Public } from '@/core/access/public.decorator';
 import { ConfigService } from '@/core/config/config.service';
 import { ServiceUnavailableError } from '@/modules/auth/auth.errors';
 import { AuthModule } from '@/modules/auth/auth.module';
@@ -22,7 +23,11 @@ import {
 } from '../utils/e2e-app';
 import { linkIn, otpFrom } from '../utils/mail';
 
-/** Stands in for a route of another module protected by the public guard. */
+/**
+ * Stands in for a route of another module protected by the auth guards alone:
+ * `@Public()` makes the global RBAC guard step aside, so only these run.
+ */
+@Public()
 @Controller('e2e-protected')
 class ProtectedController {
   @Get()

@@ -12,6 +12,8 @@ import {
 import { SkipThrottle, ThrottlerGuard } from '@nestjs/throttler';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
+import { Public } from '@/core/access/public.decorator';
+
 import { AuthConfig } from './auth.config';
 import { REFRESH_COOKIE } from './auth.constants';
 import { AuthService } from './auth.service';
@@ -28,6 +30,7 @@ import { clearAuthCookies, setAuthCookies } from './utils/auth-cookies';
 const AUTH_ONLY = { default: true, registration: true };
 
 /** Tokens travel only in HttpOnly cookies: no response body ever carries one. */
+@Public()
 @Controller('auth')
 @UseGuards(CsrfGuard)
 @UseFilters(AuthErrorsFilter)

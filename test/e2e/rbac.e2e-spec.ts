@@ -1,17 +1,28 @@
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { DataSource } from 'typeorm';
 
+import { PolicyStateService } from '@/modules/rbac/policy-state.service';
 import { PolicyService } from '@/modules/rbac/policy.service';
 import { RbacBootstrapService } from '@/modules/rbac/rbac-bootstrap.service';
 import { AccessDeniedError } from '@/modules/rbac/rbac.errors';
 import { UsersService } from '@/modules/users/users.service';
 import { UserStatus } from '@/modules/users/users.types';
 
-import { captureLogs, createE2eApp, truncateAll } from '../utils/e2e-app';
+import {
+  captureLogs,
+  createE2eApp,
+  jsonPost,
+  truncateAll,
+} from '../utils/e2e-app';
 import {
   bootstrapWithAdmin,
   createSession,
+  grantRole,
+  insertGrant,
+  insertPermission,
   insertRole,
+  probeCalls,
+  ProbeModule,
   resetRbac,
   roleIdByName,
 } from '../utils/rbac.fixture';
@@ -246,5 +257,209 @@ describe('RBAC bootstrap (e2e)', () => {
     await expect(
       policy.authorize(admin.userId, 'rbac', 'manage'),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('RBAC access guard (e2e)', () => {
+  let app: NestFastifyApplication;
+  let dataSource: DataSource;
+  let logs: string[];
+  let admin: { userId: string; cookie: string };
+
+  const read = (id: string, cookie?: string) =>
+    app.inject({
+      method: 'GET',
+      url: `/probe/docs/${id}`,
+      headers: cookie === undefined ? {} : { cookie },
+    });
+  const write = (cookie: string) =>
+    jsonPost(app)('/probe/docs', {}, { cookie });
+
+  /** A fresh user holding the given roles (each with a grant on `docs`). */
+  async function userWith(
+    email: string,
+    grants: { role: string; actions?: string[] }[],
+  ): Promise<{ userId: string; cookie: string }> {
+    const session = await createSession(app, email);
+    for (const g of grants) {
+      await insertRole(dataSource, g.role);
+      await insertGrant(dataSource, {
+        role: g.role,
+        permission: 'docs',
+        actions: g.actions,
+      });
+      await grantRole(dataSource, session.userId, g.role);
+    }
+    return session;
+  }
+
+  beforeAll(async () => {
+    ({ app, dataSource } = await createE2eApp({
+      mailer: { send: () => Promise.resolve() },
+      extraImports: [ProbeModule],
+    }));
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  beforeEach(async () => {
+    logs = [];
+    captureLogs(logs);
+    probeCalls.count = 0;
+    await truncateAll(dataSource);
+    await resetRbac(dataSource);
+    admin = await bootstrapWithAdmin(app, dataSource);
+    await insertPermission(dataSource, 'docs', ['read', 'write']);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('no cookie → 401 and the handler is not called', async () => {
+    const res = await read('known');
+
+    expect(res.statusCode).toBe(401);
+    expect(probeCalls.count).toBe(0);
+  });
+
+  it("user without a docs grant → 403 { code: 'forbidden' }, handler not called", async () => {
+    const { cookie } = await createSession(app, 'nogrant@example.com');
+
+    const res = await read('known', cookie);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({
+      statusCode: 403,
+      code: 'forbidden',
+      message: 'Forbidden',
+    });
+    expect(probeCalls.count).toBe(0);
+    expect(
+      logs.some(
+        (l) =>
+          l.includes('"event":"rbac.access_denied"') &&
+          l.includes('"operation":"ProbeController.read"'),
+      ),
+    ).toBe(true);
+    expect(logs.join('\n')).not.toContain(cookie.split('=')[1]);
+  });
+
+  it('union of roles: one role read, another write → both allowed', async () => {
+    const { cookie } = await userWith('union@example.com', [
+      { role: 'reader', actions: ['read'] },
+      { role: 'writer', actions: ['write'] },
+    ]);
+
+    expect((await read('known', cookie)).statusCode).toBe(200);
+    expect((await write(cookie)).statusCode).toBe(201);
+  });
+
+  it('all-actions grant allows read and write; explicit [read] denies write', async () => {
+    const editor = await userWith('editor@example.com', [{ role: 'editor' }]);
+    const viewer = await userWith('viewer@example.com', [
+      { role: 'viewer', actions: ['read'] },
+    ]);
+
+    expect((await read('known', editor.cookie)).statusCode).toBe(200);
+    expect((await write(editor.cookie)).statusCode).toBe(201);
+    expect((await read('known', viewer.cookie)).statusCode).toBe(200);
+    expect((await write(viewer.cookie)).statusCode).toBe(403);
+  });
+
+  it('403 before 404', async () => {
+    const { userId, cookie } = await createSession(app, 'probe@example.com');
+
+    const denied = await read('missing', cookie);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toMatchObject({ code: 'forbidden' });
+
+    await insertRole(dataSource, 'reader');
+    await insertGrant(dataSource, {
+      role: 'reader',
+      permission: 'docs',
+      actions: ['read'],
+    });
+    await grantRole(dataSource, userId, 'reader');
+    expect((await read('missing', cookie)).statusCode).toBe(404);
+  });
+
+  it('next request sees a new grant without re-login', async () => {
+    const { userId, cookie } = await createSession(app, 'later@example.com');
+    await insertRole(dataSource, 'reader');
+    await grantRole(dataSource, userId, 'reader');
+    expect((await read('known', cookie)).statusCode).toBe(403);
+
+    await insertGrant(dataSource, {
+      role: 'reader',
+      permission: 'docs',
+      actions: ['read'],
+    });
+
+    expect((await read('known', cookie)).statusCode).toBe(200);
+  });
+
+  it('unmarked route is forbidden', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/probe/unmarked',
+      headers: { cookie: admin.cookie },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ code: 'forbidden' });
+    expect(logs.some((l) => l.includes('ProbeController.unmarked'))).toBe(true);
+  });
+
+  it('public routes still work', async () => {
+    const post = jsonPost(app);
+
+    const reg = await post('/registration', {
+      email: 'public@example.com',
+      password: 'abcdefg1',
+    });
+    expect(reg.statusCode).toBe(201);
+    const login = await post('/auth/login', {
+      email: 'public@example.com',
+      password: 'abcdefg1',
+    });
+    expect(login.statusCode).toBe(204);
+    const health = await app.inject({ method: 'GET', url: '/health' });
+    expect(health.statusCode).toBe(200);
+  });
+
+  it('stale snapshot that cannot be reloaded → 503, then recovers', async () => {
+    const { cookie } = await userWith('stale@example.com', [
+      { role: 'reader', actions: ['read'] },
+    ]);
+    expect((await read('known', cookie)).statusCode).toBe(200);
+    probeCalls.count = 0;
+
+    jest
+      .spyOn(PolicyStateService.prototype, 'loadRows')
+      .mockRejectedValueOnce(new Error('db'));
+    await dataSource.query(
+      'UPDATE rbac_policy_state SET version = version + 1',
+    );
+
+    const failed = await read('known', cookie);
+    expect(failed.statusCode).toBe(503);
+    expect(failed.json()).toMatchObject({ code: 'policy_unavailable' });
+    expect(probeCalls.count).toBe(0);
+
+    expect((await read('known', cookie)).statusCode).toBe(200);
+  });
+
+  it('empty policy (no bootstrap) denies', async () => {
+    const { cookie } = await userWith('empty@example.com', [
+      { role: 'reader', actions: ['read'] },
+    ]);
+    expect((await read('known', cookie)).statusCode).toBe(200);
+    probeCalls.count = 0;
+
+    await resetRbac(dataSource);
+
+    expect((await read('known', cookie)).statusCode).toBe(403);
+    expect(probeCalls.count).toBe(0);
   });
 });

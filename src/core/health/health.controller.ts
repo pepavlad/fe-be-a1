@@ -2,8 +2,10 @@ import { Controller, Get } from '@nestjs/common';
 import { HealthCheck } from '@nestjs/terminus';
 
 import { HealthService } from './health.service';
+import { Public } from '@/core/access/public.decorator';
 import { ConfigService } from '@/core/config/config.service';
 
+@Public()
 @Controller('health')
 export class HealthController {
   constructor(

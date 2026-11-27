@@ -11,6 +11,8 @@ import {
 import { SkipThrottle, ThrottlerGuard } from '@nestjs/throttler';
 import type { FastifyReply } from 'fastify';
 
+import { Public } from '@/core/access/public.decorator';
+
 import { ConfirmationService } from './confirmation.service';
 import { ConfirmLinkDto } from './dto/confirm-link.dto';
 import { ConfirmOtpDto } from './dto/confirm-otp.dto';
@@ -27,6 +29,7 @@ import {
 /** Only the named "registration" throttler (see core/throttler) applies to guarded routes. */
 const REGISTRATION_ONLY = { default: true, auth: true };
 
+@Public()
 @Controller('registration')
 export class RegistrationController {
   constructor(

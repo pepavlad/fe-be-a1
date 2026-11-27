@@ -1,7 +1,16 @@
 /** DB-level helpers for the RBAC e2e suites. Every mutation bumps the policy version. */
+import {
+  Controller,
+  Get,
+  Module,
+  NotFoundException,
+  Param,
+  Post,
+} from '@nestjs/common';
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { DataSource } from 'typeorm';
 
+import { RequirePermission } from '@/modules/rbac/decorators/require-permission.decorator';
 import { RbacBootstrapService } from '@/modules/rbac/rbac-bootstrap.service';
 
 import { jsonPost } from './e2e-app';
@@ -132,3 +141,33 @@ export async function bootstrapWithAdmin(
   if (outcome !== 'bootstrapped') throw new Error(`bootstrap ${outcome}`);
   return session;
 }
+
+/** How many times the probe's `GET docs/:id` handler actually ran. */
+export const probeCalls = { count: 0 };
+
+/** Stands in for a feature module's routes, protected only by the global guard. */
+@Controller('probe')
+class ProbeController {
+  @Get('docs/:id')
+  @RequirePermission('docs', 'read')
+  read(@Param('id') id: string) {
+    probeCalls.count++;
+    if (id !== 'known') throw new NotFoundException();
+    return { id };
+  }
+
+  @Post('docs')
+  @RequirePermission('docs', 'write')
+  write() {
+    return { ok: true };
+  }
+
+  /** No `@RequirePermission`: the guard must deny it. */
+  @Get('unmarked')
+  unmarked() {
+    return { ok: true };
+  }
+}
+
+@Module({ controllers: [ProbeController] })
+export class ProbeModule {}
