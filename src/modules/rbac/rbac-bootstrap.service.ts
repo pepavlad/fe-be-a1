@@ -36,7 +36,12 @@ export type BootstrapOutcome = 'bootstrapped' | 'skipped';
 export class RbacBootstrapService implements OnModuleInit {
   private readonly logger = new Logger('RbacBootstrap');
   private settle!: { resolve: () => void; reject: (err: unknown) => void };
-  /** Settles when `onModuleInit` finishes: resolved on success, rejected on failure. */
+  /**
+   * Settles when `onModuleInit` finishes: resolved on success, rejected on
+   * failure. `PolicyService` awaits it, so both must stay in the same module:
+   * Nest runs one module's `onModuleInit` hooks together, but different
+   * modules' hooks one after another, and the wait would then hang.
+   */
   readonly ready: Promise<void>;
 
   constructor(
@@ -170,6 +175,7 @@ export class RbacBootstrapService implements OnModuleInit {
     adminRoleId: string,
     userRoleId: string,
   ): Promise<void> {
+    // Defensive: an empty policy has no roles, so no user_roles rows (FK).
     const withRoles = new Set(
       (await this.userRoles.find({ select: { userId: true } })).map(
         (r) => r.userId,

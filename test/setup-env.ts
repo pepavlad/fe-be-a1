@@ -52,3 +52,6 @@ process.env.AUTH_THROTTLE_LIMIT = '1000';
 process.env.LOGIN_EMAIL_CONFIRMATION_ENABLED = 'false';
 process.env.REGISTRATION_CONFIRMATION_ENABLED = 'false';
 process.env.HEALTH_CHECK_ENABLED = 'false';
+// The boot-time bootstrap must not use a real admin id from .env: that user is
+// not in the test database, so boot would fail. Suites call run() themselves.
+process.env.RBAC_BOOTSTRAP_ADMIN_USER_ID = '';
