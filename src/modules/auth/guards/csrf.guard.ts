@@ -10,8 +10,10 @@ const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
  * Origin check for every non-safe method (anything but GET, HEAD, OPTIONS).
- * Exported by AuthModule: state-changing routes of other modules use
- * `@UseGuards(CsrfGuard, AccessTokenGuard)`. No Origin (non-browser client) is allowed. Otherwise
+ * Exported by AuthModule for the global `AccessGuard` (RbacModule), which runs it
+ * on every protected route: other modules mark routes with `@RequirePermission`
+ * (or `@Public()`) and do not add this guard themselves. No Origin (non-browser
+ * client) is allowed. Otherwise
  * the Origin must be this server's own origin, or the configured frontend
  * origin together with the custom header (which forces a CORS preflight).
  * Comparison is exact string equality.

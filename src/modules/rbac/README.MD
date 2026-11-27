@@ -7,7 +7,7 @@ Roles, permissions and grants live in the database. A global guard (`AccessGuard
 - **Role** `{ id, name, description }`, **permission** `{ id, name, description, actions[] }` (the actions a permission offers), **grant** `{ id, roleId, permissionId, allActions, actions[] }` (what a role may do on a permission), **user role** `(userId, roleId)`.
 - Name rule (role, permission, action): trim + lowercase, then `^[a-z][a-z0-9._-]{0,63}$`. `description`: trim, at most 500 chars, `''` becomes `null`. Permission `actions`: 1 to 64, a repeat after normalisation is 400.
 - A grant with `actions` absent, `[]` or `null` means all current and future actions of the permission (stored `allActions: true`, returned as `allActions: true, actions: []`). Otherwise `allActions: false` and the sorted list; every action must exist on the permission, else 400 `unknown_action`.
-- `user_roles.user_id` has no foreign key (cross-module, same as `login_attempts.user_id`); the user is checked through `UsersService`. Inside RBAC the keys are real: `ON DELETE RESTRICT` to roles and permissions (Postgres raises `23001`, mapped to 409 `in_use`), `CASCADE` for action rows.
+- `user_roles.user_id` has no foreign key (cross-module, same as `login_attempts.user_id`); the user is checked through `UsersService`. Inside RBAC the keys are real: `ON DELETE RESTRICT` to roles and permissions (Postgres raises `23001` or `23503`, both mapped to 409 `in_use`), `CASCADE` for action rows.
 - Roles are never in the JWT. The user id comes only from `request.userId` (set by `AccessTokenGuard`), the permission only from the route's decorator.
 
 ## Marking a route
@@ -16,6 +16,7 @@ The global guard runs for every route of every module (`APP_GUARD` in `RbacModul
 
 - A route nobody should authenticate: `@Public()` (`src/core/access/public.decorator.ts`, on a handler or a whole controller). Then none of the global checks run; only the route's own guards do. Used by `AuthController`, `RegistrationController`, `HealthController`.
 - A protected route: `@RequirePermission('users', 'read')` (`modules/rbac/decorators/require-permission.decorator.ts`). The caller needs a role with a grant on that permission that is all-actions or lists the action.
+- Precedence: a handler's own `@RequirePermission` always wins over a class-level `@Public()`, so a protected route can be added to a public controller (`AuthController`, `RegistrationController`). A class `@Public()` opens only handlers without their own `@RequirePermission`. A handler with both `@Public()` and `@RequirePermission` is a configuration error: **403 `forbidden`** and an `error` log (`rbac.public_conflict`), never public.
 - A route with neither is **403 `forbidden`** and an `error` log (`rbac.permission_missing`): the guard fails closed, so a forgotten decorator never opens a route.
 - Do not add `AccessTokenGuard` / `CsrfGuard` to a protected route; the global guard already does it. Use `@CurrentUserId()` for the id.
 - The global guard runs before route-level guards and pipes. So an unauthorised caller gets 401 / 403 before any 400 / 404, and a route-level `ThrottlerGuard` does **not** throttle requests that fail auth or RBAC on a protected route (only the ones that got through). Public routes keep their own throttling as before.
@@ -25,22 +26,22 @@ The global guard runs for every route of every module (`APP_GUARD` in `RbacModul
 
 All routes need `rbac@manage`, are CSRF-checked for non-safe methods (send `X-CSRF-Protection: 1` from a cross-origin frontend, see the auth README), and answer `POST` `201`, `PUT` `200`, `DELETE` `204`, `GET` `200`. Ids in paths and bodies must be UUIDs (400 otherwise). Lists are ordered by `name` (roles, permissions) or `createdAt, id` (grants); `actions` and `roleIds` are sorted ascending.
 
-| Method | Path                              | Body                                  | Result                                                     |
-| ------ | --------------------------------- | ------------------------------------- | ---------------------------------------------------------- |
-| GET    | `/admin/rbac/roles`               |                                       | `[{ id, name, description, createdAt, updatedAt }]`        |
-| POST   | `/admin/rbac/roles`               | `{ name, description? }`              | the role                                                   |
-| PUT    | `/admin/rbac/roles/:roleId`       | `{ name, description? }`              | the role (full replace)                                    |
-| DELETE | `/admin/rbac/roles/:roleId`       |                                       | `204`; 409 `in_use` while a grant or a user holds the role |
-| GET    | `/admin/rbac/permissions`         |                                       | permissions with their `actions`                           |
-| POST   | `/admin/rbac/permissions`         | `{ name, description?, actions }`     | the permission                                             |
-| PUT    | `/admin/rbac/permissions/:id`     | `{ name, description?, actions }`     | the permission; removing an action a grant lists is 409    |
-| DELETE | `/admin/rbac/permissions/:id`     |                                       | `204`; 409 `in_use` while a grant uses it                  |
-| GET    | `/admin/rbac/grants`              |                                       | grants (`allActions`, `actions`)                           |
-| POST   | `/admin/rbac/grants`              | `{ roleId, permissionId, actions? }`  | the grant; one grant per role + permission                 |
-| PUT    | `/admin/rbac/grants/:grantId`     | `{ roleId, permissionId, actions? }`  | the grant (may switch all-actions and a list)              |
-| DELETE | `/admin/rbac/grants/:grantId`     |                                       | `204`                                                      |
-| GET    | `/admin/rbac/users/:userId/roles` |                                       | `{ userId, roleIds }`                                      |
-| PUT    | `/admin/rbac/users/:userId/roles` | `{ roleIds }` (at most 64, may be []) | `{ userId, roleIds }`, the complete new set                |
+| Method | Path                                    | Body                                  | Result                                                     |
+| ------ | --------------------------------------- | ------------------------------------- | ---------------------------------------------------------- |
+| GET    | `/admin/rbac/roles`                     |                                       | `[{ id, name, description, createdAt, updatedAt }]`        |
+| POST   | `/admin/rbac/roles`                     | `{ name, description? }`              | the role                                                   |
+| PUT    | `/admin/rbac/roles/:roleId`             | `{ name, description? }`              | the role (full replace)                                    |
+| DELETE | `/admin/rbac/roles/:roleId`             |                                       | `204`; 409 `in_use` while a grant or a user holds the role |
+| GET    | `/admin/rbac/permissions`               |                                       | permissions with their `actions`                           |
+| POST   | `/admin/rbac/permissions`               | `{ name, description?, actions }`     | the permission                                             |
+| PUT    | `/admin/rbac/permissions/:permissionId` | `{ name, description?, actions }`     | the permission; removing an action a grant lists is 409    |
+| DELETE | `/admin/rbac/permissions/:permissionId` |                                       | `204`; 409 `in_use` while a grant uses it                  |
+| GET    | `/admin/rbac/grants`                    |                                       | grants (`allActions`, `actions`)                           |
+| POST   | `/admin/rbac/grants`                    | `{ roleId, permissionId, actions? }`  | the grant; one grant per role + permission                 |
+| PUT    | `/admin/rbac/grants/:grantId`           | `{ roleId, permissionId, actions? }`  | the grant (may switch all-actions and a list)              |
+| DELETE | `/admin/rbac/grants/:grantId`           |                                       | `204`                                                      |
+| GET    | `/admin/rbac/users/:userId/roles`       |                                       | `{ userId, roleIds }`                                      |
+| PUT    | `/admin/rbac/users/:userId/roles`       | `{ roleIds }` (at most 64, may be []) | `{ userId, roleIds }`, the complete new set                |
 
 Responses carry only those fields. A no-op `PUT` (same data) still bumps the policy version and writes an audit line.
 
@@ -58,7 +59,7 @@ Error bodies are `{ statusCode, code, message }` (lower_snake codes, like auth).
 | 404    | `not_found`           | role, permission, grant or user does not exist (also an unknown `roleId` / `permissionId` in a grant body, or an unknown role in `roleIds`)                       |
 | 409    | `name_taken`          | role or permission name already used                                                                                                                              |
 | 409    | `grant_exists`        | a second grant for the same role + permission                                                                                                                     |
-| 409    | `in_use`              | delete of a role or permission that is still referenced (checked, and backstopped by `ON DELETE RESTRICT` / `23001`)                                              |
+| 409    | `in_use`              | delete of a role or permission that is still referenced (checked, and backstopped by `ON DELETE RESTRICT`: `23001` or `23503`)                                    |
 | 409    | `action_in_use`       | a permission update removes an action that a grant still lists                                                                                                    |
 | 409    | `last_admin`          | the change would leave nobody with `rbac@manage` (see Invariant)                                                                                                  |
 | 503    | `policy_unavailable`  | the database or a fresh snapshot is unavailable while authorizing; protected routes only                                                                          |
@@ -115,7 +116,7 @@ JSON lines through `Logger('RbacAudit')`, each with an explicit field whitelist 
 | `rbac.policy_version_changed` | log   | default role assigned (`source: default_role`)                                           |
 | `rbac.default_role_missing`   | warn  | activation found no `user` role                                                          |
 
-Operations: `role|permission|grant.create|replace|delete`, `user_roles.replace`, `bootstrap`. The guard also logs `rbac.permission_missing`, `rbac.user_missing` and `rbac.authorize_failed` (error) for fail-closed cases. `RbacAdminFilter` gets the operation name from `request.rbacOperation`, set by `AccessGuard`.
+Operations: `role|permission|grant.create|replace|delete`, `user_roles.replace`, `bootstrap`. The guard also logs `rbac.permission_missing`, `rbac.public_conflict`, `rbac.user_missing` and `rbac.authorize_failed` (error) for fail-closed cases. `RbacAdminFilter` gets the operation name from `request.rbacOperation`, set by `AccessGuard`.
 
 ## Tests
 

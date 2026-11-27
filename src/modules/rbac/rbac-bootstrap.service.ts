@@ -26,6 +26,9 @@ import {
 
 export type BootstrapOutcome = 'bootstrapped' | 'skipped';
 
+/** Rows per `user_roles` INSERT (2 bind parameters each). */
+const INSERT_CHUNK_SIZE = 1000;
+
 /**
  * One-time bootstrap of an empty RBAC policy (spec §1.1, plan A1/A2/A4).
  * Runs at startup; `PolicyService` awaits `ready` before its first snapshot
@@ -96,14 +99,16 @@ export class RbacBootstrapService implements OnModuleInit {
           );
           return null;
         }
-        if ((await this.users.findById(adminUserId)) === null) {
+        const admin = await this.users.findById(adminUserId);
+        if (admin === null) {
           throw new Error(
             'RBAC_BOOTSTRAP_ADMIN_USER_ID does not name an existing user',
           );
         }
 
         const { adminRoleId, userRoleId } = await this.createCatalog();
-        await this.assignRoles(adminUserId, adminRoleId, userRoleId);
+        // The stored id, not the env value: it may differ in case.
+        await this.assignRoles(admin.id, adminRoleId, userRoleId);
 
         if (!(await this.state.adminExists())) {
           throw new Error('RBAC bootstrap left no user with rbac@manage');
@@ -184,9 +189,13 @@ export class RbacBootstrapService implements OnModuleInit {
     const members = (await this.users.listActiveIds()).filter(
       (id) => id !== adminUserId && !withRoles.has(id),
     );
-    await this.userRoles.insert([
+    const rows = [
       { userId: adminUserId, roleId: adminRoleId },
       ...members.map((userId) => ({ userId, roleId: userRoleId })),
-    ]);
+    ];
+    // Chunks keep each INSERT well below Postgres's 65535 bind parameters.
+    for (let i = 0; i < rows.length; i += INSERT_CHUNK_SIZE) {
+      await this.userRoles.insert(rows.slice(i, i + INSERT_CHUNK_SIZE));
+    }
   }
 }

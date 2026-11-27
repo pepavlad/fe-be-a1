@@ -235,6 +235,41 @@ describe('RbacBootstrapService.run', () => {
   });
 });
 
+describe('RbacBootstrapService.run edge cases', () => {
+  it('an upper-case admin id gets only admin, under the stored id', async () => {
+    const f = create();
+
+    await expect(f.service.run(ADMIN.toUpperCase())).resolves.toBe(
+      'bootstrapped',
+    );
+
+    expect(f.repos.userRoles.insert).toHaveBeenCalledTimes(1);
+    expect(f.repos.userRoles.insert).toHaveBeenCalledWith([
+      { userId: ADMIN, roleId: 'roles-1' },
+      { userId: ACTIVE, roleId: 'roles-2' },
+      { userId: ALREADY, roleId: 'roles-2' },
+    ]);
+  });
+
+  it('inserts many user roles in chunks of at most 1000 rows', async () => {
+    const f = create();
+    const others = Array.from(
+      { length: 2500 },
+      (_, i) => `00000000-0000-4000-9000-${String(i).padStart(12, '0')}`,
+    );
+    f.users.listActiveIds.mockResolvedValue([ADMIN, ...others]);
+
+    await expect(f.service.run(ADMIN)).resolves.toBe('bootstrapped');
+
+    const calls = f.repos.userRoles.insert.mock.calls.map((c) => c[0]);
+    expect(calls.map((rows) => rows.length)).toEqual([1000, 1000, 501]);
+    expect(calls.flat()).toEqual([
+      { userId: ADMIN, roleId: 'roles-1' },
+      ...others.map((userId) => ({ userId, roleId: 'roles-2' })),
+    ]);
+  });
+});
+
 describe('RbacBootstrapService init order (R1)', () => {
   async function initModule(d: Deps) {
     const moduleRef = await Test.createTestingModule({
