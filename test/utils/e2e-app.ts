@@ -54,6 +54,10 @@ export async function createE2eApp({
     .useValue(mailer)
     .compile();
 
+  // Before configureApp: from RBAC on, app.init() reads the RBAC tables.
+  const dataSource = moduleRef.get(DataSource);
+  await dataSource.runMigrations();
+
   const app = moduleRef.createNestApplication<NestFastifyApplication>(
     new FastifyAdapter(fastifyAdapterOptions()),
   );
@@ -66,16 +70,13 @@ export async function createE2eApp({
   }
   await app.getHttpAdapter().getInstance().ready();
 
-  const dataSource = app.get(DataSource);
-  await dataSource.runMigrations();
-
   return { app, dataSource, config };
 }
 
 /** Every table the suites write to; all e2e files share one database. */
 export function truncateAll(dataSource: DataSource): Promise<unknown> {
   return dataSource.query(
-    'TRUNCATE TABLE "login_attempts", "registration_attempts", "users" CASCADE',
+    'TRUNCATE TABLE "user_roles", "login_attempts", "registration_attempts", "users" CASCADE',
   );
 }
 
