@@ -80,6 +80,11 @@ export function buildSnapshot(rows: PolicyRows): PolicySnapshot {
       perms = new Map<string, ReadonlySet<string> | 'all'>();
       grantsByRole.set(g.roleId, perms);
     }
+    if (perms.has(permName)) {
+      throw new PolicyIntegrityError(
+        `duplicate grant for role ${g.roleId} and permission ${permName}`,
+      );
+    }
     perms.set(permName, value);
   }
 

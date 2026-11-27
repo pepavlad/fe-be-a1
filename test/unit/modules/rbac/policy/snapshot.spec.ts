@@ -77,7 +77,7 @@ describe('policy snapshot', () => {
   });
 
   describe('rejects broken links', () => {
-    const cases: [string, Partial<PolicyRows>][] = [
+    const cases: [string, Partial<PolicyRows>, RegExp][] = [
       [
         'grant to unknown role',
         {
@@ -85,26 +85,32 @@ describe('policy snapshot', () => {
             { id: 'g1', roleId: 'rX', permissionId: 'p1', allActions: false },
           ],
         },
+        /unknown role/,
       ],
       [
         'grant to unknown permission',
         {
           grants: [
-            { id: 'g1', roleId: 'r1', permissionId: 'pX', allActions: false },
+            { id: 'g1', roleId: 'r1', permissionId: 'pX', allActions: true },
           ],
+          grantActions: [],
         },
+        /grant g1 references unknown permission/,
+      ],
+      [
+        'permission action for unknown permission',
+        { permissionActions: [{ permissionId: 'pX', name: 'read' }] },
+        /permission action read references unknown permission/,
       ],
       [
         'action row for unknown grant',
-        {
-          grantActions: [{ grantId: 'gX', action: 'read' }],
-        },
+        { grantActions: [{ grantId: 'gX', action: 'read' }] },
+        /unknown grant/,
       ],
       [
         'explicit action not in permission',
-        {
-          grantActions: [{ grantId: 'g1', action: 'delete' }],
-        },
+        { grantActions: [{ grantId: 'g1', action: 'delete' }] },
+        /not an action of its permission/,
       ],
       [
         'all-actions grant with action rows',
@@ -113,11 +119,28 @@ describe('policy snapshot', () => {
             { id: 'g1', roleId: 'r1', permissionId: 'p1', allActions: true },
           ],
         },
+        /all-actions grant g1 has action rows/,
       ],
-      ['explicit grant with no action rows', { grantActions: [] }],
+      [
+        'explicit grant with no action rows',
+        { grantActions: [] },
+        /explicit grant g1 has no action rows/,
+      ],
+      [
+        'duplicate grant for the same role and permission',
+        {
+          grants: [
+            { id: 'g1', roleId: 'r2', permissionId: 'p1', allActions: false },
+            { id: 'g2', roleId: 'r2', permissionId: 'p1', allActions: true },
+          ],
+        },
+        /duplicate grant/,
+      ],
     ];
-    it.each(cases)('%s', (_n, over) => {
-      expect(() => buildSnapshot(base(over))).toThrow(PolicyIntegrityError);
+    it.each(cases)('%s', (_n, over, message) => {
+      const build = () => buildSnapshot(base(over));
+      expect(build).toThrow(PolicyIntegrityError);
+      expect(build).toThrow(message);
     });
   });
 });
