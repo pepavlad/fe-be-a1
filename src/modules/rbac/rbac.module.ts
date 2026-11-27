@@ -18,6 +18,8 @@ import { PolicyWriter } from './policy-writer.service';
 import { PolicyService } from './policy.service';
 import { RbacAuditService } from './rbac-audit.service';
 import { RbacBootstrapService } from './rbac-bootstrap.service';
+import { GrantsController } from './grants.controller';
+import { GrantsService } from './grants.service';
 import { PermissionsController } from './permissions.controller';
 import { PermissionsService } from './permissions.service';
 import { RolesController } from './roles.controller';
@@ -38,7 +40,7 @@ import { RolesService } from './roles.service';
     UsersModule,
     AuthModule,
   ],
-  controllers: [RolesController, PermissionsController],
+  controllers: [RolesController, PermissionsController, GrantsController],
   providers: [
     PolicyStateService,
     PolicyService,
@@ -47,6 +49,7 @@ import { RolesService } from './roles.service';
     PolicyWriter,
     RolesService,
     PermissionsService,
+    GrantsService,
     { provide: APP_GUARD, useClass: AccessGuard },
   ],
 })

@@ -42,7 +42,8 @@ export function DescriptionField(): PropertyDecorator {
 
 /**
  * List of action names, each normalised like a name; unique after
- * normalisation, at most `ACTIONS_MAX`, and non-empty unless `optional`.
+ * normalisation, at most `ACTIONS_MAX`. Required and non-empty, unless
+ * `optional`: then the field may be absent (or null) or an empty list.
  */
 export function ActionListField(opts: {
   optional: boolean;
@@ -51,6 +52,7 @@ export function ActionListField(opts: {
     Transform(({ value }: { value: unknown }) =>
       Array.isArray(value) ? value.map(normaliseName) : value,
     ),
+    ...(opts.optional ? [IsOptional()] : []),
     IsArray(),
     ArrayMinSize(opts.optional ? 0 : 1),
     ArrayMaxSize(ACTIONS_MAX),

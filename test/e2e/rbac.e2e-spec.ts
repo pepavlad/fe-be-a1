@@ -1010,3 +1010,286 @@ describe('RBAC permissions API (e2e)', () => {
     expect(logs.join('\n')).not.toContain('secret-desc');
   });
 });
+
+describe('RBAC grants API (e2e)', () => {
+  let app: NestFastifyApplication;
+  let dataSource: DataSource;
+  let logs: string[];
+  let admin: { userId: string; cookie: string };
+
+  const BASE = '/admin/rbac/grants';
+  const UNKNOWN = '3f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b11';
+
+  const send = (
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    url: string,
+    cookie: string,
+    payload?: unknown,
+  ) =>
+    app.inject({
+      method,
+      url,
+      headers:
+        payload === undefined
+          ? { cookie }
+          : { cookie, 'content-type': 'application/json' },
+      payload: payload === undefined ? undefined : JSON.stringify(payload),
+    });
+
+  interface GrantBody {
+    id: string;
+    roleId: string;
+    permissionId: string;
+    allActions: boolean;
+    actions: string[];
+  }
+
+  let roleId: string;
+  let permId: string;
+
+  const grantsInDb = async (): Promise<number> =>
+    Number(
+      (
+        await dataSource.query<{ n: string }[]>(
+          'SELECT count(*) AS n FROM role_grants WHERE role_id = $1',
+          [roleId],
+        )
+      )[0].n,
+    );
+
+  beforeAll(async () => {
+    ({ app, dataSource } = await createE2eApp({
+      mailer: { send: () => Promise.resolve() },
+    }));
+  });
+
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  beforeEach(async () => {
+    logs = [];
+    captureLogs(logs);
+    await truncateAll(dataSource);
+    await resetRbac(dataSource);
+    admin = await bootstrapWithAdmin(app, dataSource);
+    roleId = await insertRole(dataSource, 'editor');
+    permId = await insertPermission(dataSource, 'reports', [
+      'read',
+      'write',
+      'export',
+    ]);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('absent or empty actions → allActions true, actions []', async () => {
+    const v0 = await version(dataSource);
+    const res = await send('POST', BASE, admin.cookie, {
+      roleId,
+      permissionId: permId,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(Object.keys(res.json<object>()).sort()).toEqual([
+      'actions',
+      'allActions',
+      'createdAt',
+      'id',
+      'permissionId',
+      'roleId',
+      'updatedAt',
+    ]);
+    expect(res.json()).toMatchObject({ allActions: true, actions: [] });
+    expect(await version(dataSource)).toBe(v0 + 1);
+
+    await dataSource.query('DELETE FROM role_grants WHERE role_id = $1', [
+      roleId,
+    ]);
+    const empty = await send('POST', BASE, admin.cookie, {
+      roleId,
+      permissionId: permId,
+      actions: [],
+    });
+    expect(empty.statusCode).toBe(201);
+    expect(empty.json()).toMatchObject({ allActions: true, actions: [] });
+  });
+
+  it('explicit actions are normalised and returned sorted; list shows them', async () => {
+    const res = await send('POST', BASE, admin.cookie, {
+      roleId: roleId.toUpperCase(),
+      permissionId: permId,
+      actions: ['write', ' Read '],
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({
+      roleId,
+      allActions: false,
+      actions: ['read', 'write'],
+    });
+    const list = (await send('GET', BASE, admin.cookie)).json<GrantBody[]>();
+    expect(list.find((g) => g.roleId === roleId)).toMatchObject({
+      actions: ['read', 'write'],
+    });
+  });
+
+  it('second grant for the same pair → 409 grant_exists', async () => {
+    const body = { roleId, permissionId: permId };
+    expect((await send('POST', BASE, admin.cookie, body)).statusCode).toBe(201);
+    const v = await version(dataSource);
+    const res = await send('POST', BASE, admin.cookie, body);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'grant_exists' });
+    expect(await version(dataSource)).toBe(v);
+    expect(await grantsInDb()).toBe(1);
+  });
+
+  it('unknown action → 400 unknown_action; unknown role or permission → 404', async () => {
+    const v = await version(dataSource);
+    const bad = await send('POST', BASE, admin.cookie, {
+      roleId,
+      permissionId: permId,
+      actions: ['read', 'delete'],
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toMatchObject({ code: 'unknown_action' });
+    for (const body of [
+      { roleId: UNKNOWN, permissionId: permId },
+      { roleId, permissionId: UNKNOWN },
+    ]) {
+      const res = await send('POST', BASE, admin.cookie, body);
+      expect(res.statusCode).toBe(404);
+    }
+    expect(await version(dataSource)).toBe(v);
+    expect(await grantsInDb()).toBe(0);
+  });
+
+  it('non-uuid ids → 400; unknown grant id → 404; non-admin → 403', async () => {
+    expect(
+      (
+        await send('PUT', `${BASE}/nope`, admin.cookie, {
+          roleId,
+          permissionId: permId,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await send('PUT', `${BASE}/${UNKNOWN}`, admin.cookie, {
+          roleId,
+          permissionId: permId,
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (await send('DELETE', `${BASE}/${UNKNOWN}`, admin.cookie)).statusCode,
+    ).toBe(404);
+    const plain = await createSession(app, 'plain@example.com');
+    expect((await send('GET', BASE, plain.cookie)).statusCode).toBe(403);
+  });
+
+  it('PUT switches explicit → all and the next request sees it', async () => {
+    const member = await createSession(app, 'member@example.com');
+    await grantRole(dataSource, member.userId, 'editor');
+    const policy = app.get(PolicyService);
+    const created = (
+      await send('POST', BASE, admin.cookie, {
+        roleId,
+        permissionId: permId,
+        actions: ['read'],
+      })
+    ).json<GrantBody>();
+    await expect(
+      policy.authorize(member.userId, 'reports', 'export'),
+    ).rejects.toBeInstanceOf(AccessDeniedError);
+
+    const v = await version(dataSource);
+    const res = await send('PUT', `${BASE}/${created.id}`, admin.cookie, {
+      roleId,
+      permissionId: permId,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      id: created.id,
+      allActions: true,
+      actions: [],
+    });
+    expect(await version(dataSource)).toBe(v + 1);
+    await expect(
+      policy.authorize(member.userId, 'reports', 'export'),
+    ).resolves.not.toThrow();
+
+    // and back to explicit
+    const back = await send('PUT', `${BASE}/${created.id}`, admin.cookie, {
+      roleId,
+      permissionId: permId,
+      actions: ['write'],
+    });
+    expect(back.json()).toMatchObject({
+      allActions: false,
+      actions: ['write'],
+    });
+    const rows = await dataSource.query<{ action: string }[]>(
+      'SELECT action FROM role_grant_actions WHERE grant_id = $1',
+      [created.id],
+    );
+    expect(rows.map((r) => r.action)).toEqual(['write']);
+  });
+
+  it('PUT onto a pair another grant holds → 409 grant_exists', async () => {
+    const other = await insertRole(dataSource, 'viewer');
+    await insertGrant(dataSource, { role: 'viewer', permission: 'reports' });
+    const mine = (
+      await send('POST', BASE, admin.cookie, { roleId, permissionId: permId })
+    ).json<GrantBody>();
+    const res = await send('PUT', `${BASE}/${mine.id}`, admin.cookie, {
+      roleId: other,
+      permissionId: permId,
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'grant_exists' });
+  });
+
+  it("deleting a grant works; deleting admin's rbac grant → 409 last_admin and the grant stays", async () => {
+    const created = (
+      await send('POST', BASE, admin.cookie, { roleId, permissionId: permId })
+    ).json<GrantBody>();
+    const v = await version(dataSource);
+    expect(
+      (await send('DELETE', `${BASE}/${created.id}`, admin.cookie)).statusCode,
+    ).toBe(204);
+    expect(await version(dataSource)).toBe(v + 1);
+    expect(await grantsInDb()).toBe(0);
+
+    const adminRole = await roleIdByName(dataSource, 'admin');
+    const adminGrant = (await send('GET', BASE, admin.cookie))
+      .json<GrantBody[]>()
+      .find((g) => g.roleId === adminRole && g.permissionId !== permId);
+    const rbacGrant = (
+      await dataSource.query<{ id: string }[]>(
+        `SELECT g.id FROM role_grants g JOIN permissions p ON p.id = g.permission_id
+          WHERE g.role_id = $1 AND p.name = 'rbac'`,
+        [adminRole],
+      )
+    )[0];
+    expect(adminGrant).toBeDefined();
+    const v2 = await version(dataSource);
+    const res = await send('DELETE', `${BASE}/${rbacGrant.id}`, admin.cookie);
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: 'last_admin' });
+    expect(await version(dataSource)).toBe(v2);
+    expect(
+      await dataSource.query('SELECT 1 FROM role_grants WHERE id = $1', [
+        rbacGrant.id,
+      ]),
+    ).toHaveLength(1);
+  });
+
+  it('logs never contain the request body', async () => {
+    await send('POST', BASE, admin.cookie, {
+      roleId,
+      permissionId: permId,
+      actions: ['secret-action'],
+    });
+    expect(logs.join('\n')).not.toContain('secret-action');
+  });
+});

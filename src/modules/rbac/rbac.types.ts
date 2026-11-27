@@ -78,3 +78,16 @@ export interface PermissionView {
   createdAt: Date;
   updatedAt: Date;
 }
+
+/** The only grant fields an admin response carries. */
+export interface GrantView {
+  id: string;
+  roleId: string;
+  permissionId: string;
+  /** True: every current and future action, and `actions` is `[]`. */
+  allActions: boolean;
+  /** Sorted; non-empty exactly when `allActions` is false. */
+  actions: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}

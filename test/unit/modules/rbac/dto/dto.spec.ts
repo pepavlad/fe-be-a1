@@ -2,6 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 import { ActionListField } from '@/modules/rbac/dto/rbac-fields';
+import { GrantDto } from '@/modules/rbac/dto/grant.dto';
 import { PermissionDto } from '@/modules/rbac/dto/permission.dto';
 import { RoleDto } from '@/modules/rbac/dto/role.dto';
 
@@ -147,5 +148,46 @@ describe('PermissionDto', () => {
     expect((await check(PermissionDto, { name: 'docs' })).errors).toEqual([
       'actions',
     ]);
+  });
+});
+
+describe('GrantDto', () => {
+  const ROLE = '3F6C0D5E-8A39-4D58-9D2B-6A1D1F0C2B11';
+  const PERM = '4f6c0d5e-8a39-4d58-9d2b-6a1d1f0c2b12';
+
+  it('accepts absent and empty actions, lowercases the ids', async () => {
+    for (const extra of [{}, { actions: [] }]) {
+      const { value, errors } = await check(GrantDto, {
+        roleId: ROLE,
+        permissionId: PERM,
+        ...extra,
+      });
+      expect(errors).toEqual([]);
+      expect(value.roleId).toBe(ROLE.toLowerCase());
+    }
+  });
+
+  it('normalises actions and rejects duplicates after normalisation', async () => {
+    const ok = await check(GrantDto, {
+      roleId: ROLE,
+      permissionId: PERM,
+      actions: [' Read '],
+    });
+    expect(ok.errors).toEqual([]);
+    expect(ok.value.actions).toEqual(['read']);
+    const dup = await check(GrantDto, {
+      roleId: ROLE,
+      permissionId: PERM,
+      actions: ['read', 'READ'],
+    });
+    expect(dup.errors).toEqual(['actions']);
+  });
+
+  it('rejects non-uuid ids', async () => {
+    const { errors } = await check(GrantDto, {
+      roleId: 'x',
+      permissionId: 5,
+    });
+    expect(errors.sort()).toEqual(['permissionId', 'roleId']);
   });
 });
