@@ -3,6 +3,7 @@ import { Injectable, OnModuleInit } from '@nestjs/common';
 import { AccessContext, PolicyStateService } from './policy-state.service';
 import { buildSnapshot, isAllowed } from './policy/snapshot';
 import { RbacAuditService } from './rbac-audit.service';
+import { RbacBootstrapService } from './rbac-bootstrap.service';
 import { AUTHORIZE_MAX_ATTEMPTS } from './rbac.constants';
 import { AccessDeniedError, PolicyUnavailableError } from './rbac.errors';
 import { PolicySnapshot } from './rbac.types';
@@ -21,10 +22,16 @@ export class PolicyService implements OnModuleInit {
   constructor(
     private readonly state: PolicyStateService,
     private readonly audit: RbacAuditService,
+    private readonly bootstrap: RbacBootstrapService,
   ) {}
 
-  /** A8: startup fails unless the policy loads. */
+  /**
+   * A8: startup fails unless the policy loads. Waits for the bootstrap first,
+   * so the first snapshot already holds what it created; a failed bootstrap
+   * rejects here too and nothing is loaded.
+   */
   async onModuleInit(): Promise<void> {
+    await this.bootstrap.ready;
     await this.reload();
   }
 
@@ -38,7 +45,8 @@ export class PolicyService implements OnModuleInit {
       let ctx: AccessContext;
       try {
         ctx = await this.state.readAccessContext(userId);
-      } catch {
+      } catch (err) {
+        this.audit.accessContextFailed(describeError(err));
         throw new PolicyUnavailableError();
       }
 
@@ -80,4 +88,14 @@ export class PolicyService implements OnModuleInit {
       throw err;
     }
   }
+}
+
+/** Name and pg SQLSTATE only: the message may quote the input (the user id). */
+function describeError(err: unknown): { errorName: string; code?: string } {
+  if (!(err instanceof Error)) return { errorName: 'unknown', code: undefined };
+  const code = (err as { code?: unknown }).code;
+  return {
+    errorName: err.name,
+    code: typeof code === 'string' ? code : undefined,
+  };
 }

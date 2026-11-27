@@ -114,6 +114,29 @@ describe('RbacAuditService', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('warns on a failed access-context read with name and code only', () => {
+    audit.accessContextFailed({
+      errorName: 'QueryFailedError',
+      code: '57P01',
+      ...LEAKS,
+    } as never);
+    audit.accessContextFailed({ errorName: 'Error' });
+
+    expect(parsed(warn)).toEqual([
+      {
+        event: 'rbac.access_context_failed',
+        outcome: 'failure',
+        errorName: 'QueryFailedError',
+        code: '57P01',
+      },
+      {
+        event: 'rbac.access_context_failed',
+        outcome: 'failure',
+        errorName: 'Error',
+      },
+    ]);
+  });
+
   it('omits an absent actor on a rejected admin operation', () => {
     audit.adminRejected({ operation: 'RolesController.list', status: 403 });
 

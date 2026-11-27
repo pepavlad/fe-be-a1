@@ -57,6 +57,11 @@ export interface Config {
   AUTH_COOKIE_CROSS_SITE?: boolean;
 
   /**
+   * RBAC: user who gets role `admin` from the one-time bootstrap; empty = skip
+   */
+  RBAC_BOOTSTRAP_ADMIN_USER_ID?: string;
+
+  /**
    * SMTP options
    */
   SMTP_HOST: string;

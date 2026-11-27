@@ -20,6 +20,13 @@ interface AdminRejectedContext {
   status: number;
 }
 
+interface AccessContextFailedContext {
+  /** `Error.name`, e.g. `QueryFailedError`; never the message (it may quote input). */
+  errorName: string;
+  /** Postgres SQLSTATE when there is one. */
+  code?: string;
+}
+
 interface AccessDeniedContext {
   actorUserId: string;
   permission: string;
@@ -61,6 +68,13 @@ export class RbacAuditService {
       permission: ctx.permission,
       action: ctx.action,
       operation: ctx.operation,
+    });
+  }
+
+  accessContextFailed(ctx: AccessContextFailedContext): void {
+    this.write('warn', 'rbac.access_context_failed', 'failure', {
+      errorName: ctx.errorName,
+      code: ctx.code,
     });
   }
 

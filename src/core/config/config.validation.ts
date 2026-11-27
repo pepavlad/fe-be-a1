@@ -102,6 +102,15 @@ export const configValidationSchema = Joi.object<Config>({
   AUTH_COOKIE_CROSS_SITE: Joi.boolean().optional().default(false),
 
   /**
+   * RBAC options
+   */
+  RBAC_BOOTSTRAP_ADMIN_USER_ID: Joi.string()
+    .guid()
+    .allow('')
+    .optional()
+    .default(''),
+
+  /**
    * SMTP options
    */
   SMTP_HOST: Joi.string().required(),

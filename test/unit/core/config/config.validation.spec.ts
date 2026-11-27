@@ -203,3 +203,27 @@ describe('configValidationSchema (auth)', () => {
     expect(error?.message).toContain('LOGIN_CHALLENGE_HMAC_KEY');
   });
 });
+
+describe('configValidationSchema (rbac)', () => {
+  it("RBAC_BOOTSTRAP_ADMIN_USER_ID 'not-a-uuid' is rejected", () => {
+    expect(
+      validate({ RBAC_BOOTSTRAP_ADMIN_USER_ID: 'not-a-uuid' }).error,
+    ).toBeDefined();
+  });
+
+  it('RBAC_BOOTSTRAP_ADMIN_USER_ID empty is allowed', () => {
+    const result = validate({ RBAC_BOOTSTRAP_ADMIN_USER_ID: '' });
+
+    expect(result.error).toBeUndefined();
+    expect((result.value as Config).RBAC_BOOTSTRAP_ADMIN_USER_ID).toBe('');
+  });
+
+  it('RBAC_BOOTSTRAP_ADMIN_USER_ID defaults to empty and accepts a uuid', () => {
+    expect((validate().value as Config).RBAC_BOOTSTRAP_ADMIN_USER_ID).toBe('');
+    expect(
+      validate({
+        RBAC_BOOTSTRAP_ADMIN_USER_ID: '0b6f8f0e-3c1a-4d2e-9f5a-7b8c9d0e1f2a',
+      }).error,
+    ).toBeUndefined();
+  });
+});

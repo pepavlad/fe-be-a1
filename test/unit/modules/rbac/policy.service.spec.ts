@@ -1,6 +1,7 @@
 import { PolicyService } from '@/modules/rbac/policy.service';
 import { PolicyStateService } from '@/modules/rbac/policy-state.service';
 import { RbacAuditService } from '@/modules/rbac/rbac-audit.service';
+import { RbacBootstrapService } from '@/modules/rbac/rbac-bootstrap.service';
 import {
   AccessDeniedError,
   PolicyUnavailableError,
@@ -30,7 +31,7 @@ function rows(version: number, withList = false): PolicyRows {
   };
 }
 
-function setup() {
+function setup(ready: Promise<void> = Promise.resolve()) {
   const state = {
     loadRows: jest.fn<Promise<PolicyRows>, []>(),
     readAccessContext: jest.fn<
@@ -41,10 +42,13 @@ function setup() {
   const audit = {
     policyReloaded: jest.fn(),
     policyReloadFailed: jest.fn(),
+    accessContextFailed: jest.fn(),
   };
+  const bootstrap = { ready };
   const service = new PolicyService(
     state as unknown as PolicyStateService,
     audit as unknown as RbacAuditService,
+    bootstrap as unknown as RbacBootstrapService,
   );
   return { state, audit, service };
 }
@@ -77,6 +81,28 @@ describe('PolicyService', () => {
       f.state.loadRows.mockRejectedValueOnce(boom);
 
       await expect(f.service.onModuleInit()).rejects.toBe(boom);
+    });
+
+    it('waits for the bootstrap before the first load', async () => {
+      let finish!: () => void;
+      const f = setup(new Promise<void>((resolve) => (finish = resolve)));
+      f.state.loadRows.mockResolvedValueOnce(rows(1));
+
+      const init = f.service.onModuleInit();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(f.state.loadRows).not.toHaveBeenCalled();
+
+      finish();
+      await init;
+      expect(f.state.loadRows).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not load when the bootstrap failed', async () => {
+      const boom = new Error('bootstrap failed');
+      const f = setup(Promise.reject(boom));
+
+      await expect(f.service.onModuleInit()).rejects.toBe(boom);
+      expect(f.state.loadRows).not.toHaveBeenCalled();
     });
   });
 
@@ -150,6 +176,36 @@ describe('PolicyService', () => {
         f.service.authorize('u1', 'users', 'read'),
       ).rejects.toBeInstanceOf(PolicyUnavailableError);
       expect(f.state.loadRows).toHaveBeenCalledTimes(1);
+    });
+
+    it('warns with the error name and pg code only when the version read fails', async () => {
+      const f = await initialised();
+      const pgError = Object.assign(
+        new Error('invalid input syntax for type uuid: "u-secret"'),
+        { name: 'QueryFailedError', code: '22P02' },
+      );
+      f.state.readAccessContext.mockRejectedValue(pgError);
+
+      await expect(
+        f.service.authorize('u-secret', 'users', 'read'),
+      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      expect(f.audit.accessContextFailed).toHaveBeenCalledWith({
+        errorName: 'QueryFailedError',
+        code: '22P02',
+      });
+    });
+
+    it('warns without a code for a non-pg failure', async () => {
+      const f = await initialised();
+      f.state.readAccessContext.mockRejectedValue('weird');
+
+      await expect(
+        f.service.authorize('u1', 'users', 'read'),
+      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      expect(f.audit.accessContextFailed).toHaveBeenCalledWith({
+        errorName: 'unknown',
+        code: undefined,
+      });
     });
 
     it('503 when the reloaded rows fail integrity', async () => {

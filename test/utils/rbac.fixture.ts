@@ -2,6 +2,8 @@
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { DataSource } from 'typeorm';
 
+import { RbacBootstrapService } from '@/modules/rbac/rbac-bootstrap.service';
+
 import { jsonPost } from './e2e-app';
 
 const PASSWORD = 'abcdefg1';
@@ -117,4 +119,16 @@ export async function createSession(
   const access = lines.find((l) => l.startsWith('access_token='));
   if (access === undefined) throw new Error('no access_token cookie');
   return { userId, cookie: access.split(';')[0] };
+}
+
+/** `createSession`, then runs the bootstrap with that user as the admin. */
+export async function bootstrapWithAdmin(
+  app: NestFastifyApplication,
+  _ds: DataSource,
+  email = 'admin@example.com',
+): Promise<{ userId: string; cookie: string }> {
+  const session = await createSession(app, email);
+  const outcome = await app.get(RbacBootstrapService).run(session.userId);
+  if (outcome !== 'bootstrapped') throw new Error(`bootstrap ${outcome}`);
+  return session;
 }

@@ -21,6 +21,7 @@ function createService() {
     existsBy: jest.fn(),
     findOneBy: jest.fn(),
     findOne: jest.fn(),
+    find: jest.fn(),
     create: jest.fn((input: object) => ({ ...input })),
     save: jest.fn((e: object) => Promise.resolve({ id: 'user-1', ...e })),
     update: jest.fn().mockResolvedValue(undefined),
@@ -242,6 +243,20 @@ describe('UsersService', () => {
       expect(repo.update).toHaveBeenCalledWith('user-1', {
         status: 'active',
         activatedAt: NOW,
+      });
+    });
+  });
+
+  describe('listActiveIds', () => {
+    it("returns only active users' ids", async () => {
+      const { repo, service } = createService();
+      repo.find.mockResolvedValue([{ id: 'u1' }, { id: 'u2' }]);
+
+      await expect(service.listActiveIds()).resolves.toEqual(['u1', 'u2']);
+
+      expect(repo.find).toHaveBeenCalledWith({
+        select: { id: true },
+        where: { status: UserStatus.Active },
       });
     });
   });

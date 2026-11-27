@@ -82,6 +82,15 @@ export class UsersService {
     return user ? toRecord(user) : null;
   }
 
+  /** Ids of every `active` user (pending, blocked and deleted are left out). */
+  async listActiveIds(): Promise<string[]> {
+    const users = await this.users.find({
+      select: { id: true },
+      where: { status: UserStatus.Active },
+    });
+    return users.map((u) => u.id);
+  }
+
   async activate(id: string, activatedAt: Date): Promise<void> {
     await this.users.update(id, { status: UserStatus.Active, activatedAt });
   }
