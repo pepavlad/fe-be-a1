@@ -4,7 +4,7 @@ import { OwnershipDeniedError } from '@/core/access/access.errors';
 import { assertOwner } from '@/core/access/ownership';
 
 describe('assertOwner', () => {
-  let warn: jest.SpyInstance<void, [message: unknown]>;
+  let warn: jest.SpyInstance<void, Parameters<Logger['warn']>>;
   const base = {
     requestId: 'req-1',
     actorUserId: 'u1',
