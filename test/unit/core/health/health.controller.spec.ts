@@ -5,6 +5,7 @@ import { ConfigService } from '@/core/config/config.service';
 
 import { HealthController } from '@/core/health/health.controller';
 import { HealthService } from '@/core/health/health.service';
+import { ReadinessRegistry } from '@/core/health/readiness.registry';
 
 describe('HealthController', () => {
   let controller: HealthController;
@@ -13,6 +14,7 @@ describe('HealthController', () => {
     checkHealth: jest.fn(),
   };
   const configService = { get: jest.fn() };
+  const registry = new ReadinessRegistry();
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -22,6 +24,7 @@ describe('HealthController', () => {
       providers: [
         { provide: HealthService, useValue: healthService },
         { provide: ConfigService, useValue: configService },
+        { provide: ReadinessRegistry, useValue: registry },
         // consumed by the @HealthCheck() decorator
         { provide: HealthCheckService, useValue: {} },
       ],
@@ -56,5 +59,28 @@ describe('HealthController', () => {
 
     await expect(controller.check()).resolves.toBe(result);
     expect(healthService.getEmptyResponse).not.toHaveBeenCalled();
+  });
+
+  describe('ready', () => {
+    const reply = () => ({ status: jest.fn() });
+
+    it('answers ok when nothing fails', () => {
+      const res = reply();
+      expect(controller.ready(res as never)).toEqual({ status: 'ok' });
+      expect(res.status).not.toHaveBeenCalled();
+    });
+
+    it('answers 503 with the failing names', () => {
+      const failing = jest
+        .spyOn(registry, 'failing')
+        .mockReturnValue(['route_configuration']);
+      const res = reply();
+      expect(controller.ready(res as never)).toEqual({
+        status: 'error',
+        failing: ['route_configuration'],
+      });
+      expect(res.status).toHaveBeenCalledWith(503);
+      failing.mockRestore();
+    });
   });
 });

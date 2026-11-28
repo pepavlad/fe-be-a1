@@ -104,6 +104,14 @@ export class RbacAuditService {
     });
   }
 
+  /** A route with a missing or conflicting access declaration (found at startup). */
+  routeInvalid(ctx: { operation: string; reason: string }): void {
+    this.write('error', 'access.route_invalid', 'failure', {
+      operation: ctx.operation,
+      reason: ctx.reason,
+    });
+  }
+
   private write(
     level: 'log' | 'warn' | 'error',
     event: string,

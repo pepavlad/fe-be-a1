@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, DiscoveryModule } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { HealthModule } from '@/core/health/health.module';
 import { AuthModule } from '@/modules/auth/auth.module';
 import { UsersModule } from '@/modules/users/users.module';
 
@@ -19,6 +20,7 @@ import { PolicyStateService } from './policy-state.service';
 import { PolicyWriter } from './policy-writer.service';
 import { PolicyService } from './policy.service';
 import { RbacAuditService } from './rbac-audit.service';
+import { RouteDeclarationsService } from './route-declarations.service';
 import { RbacBootstrapService } from './rbac-bootstrap.service';
 import { PermissionsController } from './permissions.controller';
 import { PermissionsService } from './permissions.service';
@@ -45,6 +47,8 @@ import { UserRolesService } from './user-roles.service';
     ]),
     UsersModule,
     AuthModule,
+    DiscoveryModule,
+    HealthModule,
   ],
   controllers: [
     RolesController,
@@ -58,6 +62,7 @@ import { UserRolesService } from './user-roles.service';
     RbacAuditService,
     RbacBootstrapService,
     PolicyWriter,
+    RouteDeclarationsService,
     RolesService,
     PermissionsService,
     GrantsService,
