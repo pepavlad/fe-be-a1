@@ -12,14 +12,49 @@ Roles, permissions and grants live in the database. A global guard (`AccessGuard
 
 ## Marking a route
 
-The global guard runs for every route of every module (`APP_GUARD` in `RbacModule`). Order: CSRF, access token (their 401 / 403 / 503 pass through), then RBAC.
+The global guard runs for every route of every module (`APP_GUARD` in `RbacModule`). It runs before route-level guards and pipes. Order, failing closed:
 
-- A route nobody should authenticate: `@Public()` (`src/core/access/public.decorator.ts`, on a handler or a whole controller). Then none of the global checks run; only the route's own guards do. Used by `AuthController`, `RegistrationController`, `HealthController`.
-- A protected route: `@RequirePermission('users', 'read')` (`modules/rbac/decorators/require-permission.decorator.ts`). The caller needs a role with a grant on that permission that is all-actions or lists the action.
-- Precedence: a handler's own `@RequirePermission` always wins over a class-level `@Public()`, so a protected route can be added to a public controller (`AuthController`, `RegistrationController`). A class `@Public()` opens only handlers without their own `@RequirePermission`. A handler with both `@Public()` and `@RequirePermission` is a configuration error: **403 `forbidden`** and an `error` log (`rbac.public_conflict`), never public.
-- A route with neither is **403 `forbidden`** and an `error` log (`rbac.permission_missing`): the guard fails closed, so a forgotten decorator never opens a route.
+1. **Declaration** (`guards/route-declaration.ts`). A bad one is 503 `authorization_unavailable` (`route_configuration`) and nothing else runs. `@Public()`: allowed, nothing else runs.
+2. **Receipt**: a handler with `@AcceptReceipt(header)` whose header is non-empty after trimming is allowed here (see below).
+3. **Access token** (`AccessTokenGuard`): 401 `invalid_session`, or 503 `users`.
+4. **CSRF** (`CsrfGuard`), only for a valid session: 403 `csrf_rejected`. Access runs first, so a request with no session is 401 even from a foreign `Origin`.
+5. **RBAC** (`PolicyService.decide`): 403 `permission_denied`, or 503 `rbac_version` / `rbac_snapshot`.
+
+Declarations:
+
+- `@Public()` (`src/core/access/public.decorator.ts`, on a handler or a whole controller): a route nobody authenticates; only its own guards run. Used by `AuthController`, `RegistrationController`, `HealthController`.
+- `@RequirePermission('users', 'read')` (`modules/rbac/decorators/require-permission.decorator.ts`): the caller needs a role with a grant on that permission that is all-actions or lists the action.
+- `@AcceptReceipt('Deletion-Receipt')` (`src/core/access/receipt.decorator.ts`): see "Receipt branch".
+
+Precedence (`resolveDeclaration`; the guard and the startup scan share it):
+
+| Declared                                                      | Result                                                                          |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| handler `@Public()` + a pair or a receipt on the same handler | invalid (`public_conflict`)                                                     |
+| class `@Public()` + a class `@RequirePermission`              | invalid (`public_conflict`)                                                     |
+| handler `@Public()` alone                                     | public                                                                          |
+| a handler pair, a class pair or a handler receipt             | protected; `required = handler pair ?? class pair`, `receipt = handler receipt` |
+| none of those, class `@Public()`                              | public                                                                          |
+| none of those, no class `@Public()`                           | invalid (`missing`)                                                             |
+
+So a handler's own `@RequirePermission` or `@AcceptReceipt` wins over a class `@Public()`: a protected route can live in a public controller (`AuthController`, `RegistrationController`), and a class `@Public()` opens only handlers with neither.
+
+Bad declarations (D3): the app still starts. At bootstrap `RouteDeclarationsService` scans every controller route, logs each bad one (`access.route_invalid`, with `operation` and `reason`) and registers the readiness check `route_configuration`, so `GET /health/ready` is 503 while one exists (see the health README). A request that still reaches a bad route is 503 `authorization_unavailable` and its handler does not run, so a forgotten decorator never opens a route.
+
+### Receipt branch
+
+`@AcceptReceipt(header)` is a **method** decorator only (a class-level use does not compile: on a class it would open every handler, including ones that never verify a receipt). The header name is stored trimmed and lowercased and must match `^[a-z0-9][a-z0-9-]*$`, else the decorator throws at load. It may be combined with `@RequirePermission` on the same handler.
+
+- Header present with a value that is non-empty after trimming: the guard skips access, CSRF and RBAC and allows the request. `request.userId` is **undefined**, so the handler must verify the receipt itself and must not use `@CurrentUserId()`.
+- Header absent, blank or sent twice (an array): the normal chain runs. A handler with a pair is decided by it; a receipt-only handler ends in 403 `permission_denied` after access and CSRF.
+- A receipt-branch request writes no `access.granted` line. Logging receipt use is the handler's job.
+- No route uses it yet: the deletion-status route `Deletion-Receipt` is meant for does not exist (see "Not done on purpose"). e2e uses a probe route.
+
+### Rules for handlers
+
 - Do not add `AccessTokenGuard` / `CsrfGuard` to a protected route; the global guard already does it. Use `@CurrentUserId()` for the id.
-- The global guard runs before route-level guards and pipes. So an unauthorised caller gets 401 / 403 before any 400 / 404, and a route-level `ThrottlerGuard` does **not** throttle requests that fail auth or RBAC on a protected route (only the ones that got through). Public routes keep their own throttling as before.
+- Unauthorised callers get 401 / 403 / 503 before any 400 / 404, and a route-level `ThrottlerGuard` does **not** throttle requests that fail the global checks (only the ones that got through). Public routes keep their own throttling.
+- Ownership: after `@RequirePermission` has let the caller in, the handler loads the resource (404 if it is missing), then calls `assertOwner({ requestId, actorUserId, operation, resourceId, ownerId })` from `src/core/access/ownership.ts`. A mismatch is 403 `ownership_denied` and one `access.denied` line with `resourceId`. It lives in core so any module can call it without depending on rbac. The resource id never reaches a log before RBAC has allowed the request.
 - The `users` profile routes (own `read` / `update` / `delete`) do not exist yet; the permission and the `user` grant do. The module that adds them declares `@RequirePermission('users', ...)` (see "Not done on purpose").
 
 ## Admin API
@@ -47,23 +82,24 @@ Responses carry only those fields. A no-op `PUT` (same data) still bumps the pol
 
 ## Errors
 
-Error bodies are `{ statusCode, code, message }` (lower_snake codes, like auth). DTO validation stays Nest's default 400 body (no `code`).
+Error bodies are exactly `{ statusCode, code, message }` (lower_snake codes, like auth). They never contain the JWT, cookies, the user id, the user's status or roles, the required permission, the policy version or snapshot data. `permission_denied` and `authorization_unavailable` were `forbidden` and `policy_unavailable` / the guard's `service_unavailable` before; the rename is a breaking change for clients. Admin routes keep their own `service_unavailable` (`RbacServiceUnavailableError`) for unexpected errors, because that is a business failure, not an authorization one. DTO validation stays Nest's default 400 body (no `code`).
 
-| Status | `code`                | When                                                                                                                                                              |
-| ------ | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | _(validation)_        | bad name, id, `actions`, `roleIds` (too many, duplicate after lowercasing)                                                                                        |
-| 400    | `unknown_action`      | a grant lists an action its permission does not have                                                                                                              |
-| 401    | `invalid_session`     | from `AccessTokenGuard` (see the auth README); RBAC adds nothing                                                                                                  |
-| 403    | `forbidden`           | no permission, no `@RequirePermission`, or no user id. One body for every cause; never names the missing role or permission, never says whether a resource exists |
-| 403    | `csrf_rejected`       | from `CsrfGuard`                                                                                                                                                  |
-| 404    | `not_found`           | role, permission, grant or user does not exist (also an unknown `roleId` / `permissionId` in a grant body, or an unknown role in `roleIds`)                       |
-| 409    | `name_taken`          | role or permission name already used                                                                                                                              |
-| 409    | `grant_exists`        | a second grant for the same role + permission                                                                                                                     |
-| 409    | `in_use`              | delete of a role or permission that is still referenced (checked, and backstopped by `ON DELETE RESTRICT`: `23001` or `23503`)                                    |
-| 409    | `action_in_use`       | a permission update removes an action that a grant still lists                                                                                                    |
-| 409    | `last_admin`          | the change would leave nobody with `rbac@manage` (see Invariant)                                                                                                  |
-| 503    | `policy_unavailable`  | the database or a fresh snapshot is unavailable while authorizing; protected routes only                                                                          |
-| 503    | `service_unavailable` | any unexpected error on an admin route (only the message is logged)                                                                                               |
+| Status | `code`                      | When                                                                                                                                                                                                                                  |
+| ------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | _(validation)_              | bad name, id, `actions`, `roleIds` (too many, duplicate after lowercasing)                                                                                                                                                            |
+| 400    | `unknown_action`            | a grant lists an action its permission does not have                                                                                                                                                                                  |
+| 401    | `invalid_session`           | from `AccessTokenGuard` (see the auth README); RBAC adds nothing; the reason is only in the log                                                                                                                                       |
+| 403    | `permission_denied`         | the policy does not allow the pair, or a receipt-only route had no receipt. One body for every cause (`Forbidden`); never names the missing role or permission, never says whether a resource exists                                  |
+| 403    | `ownership_denied`          | `assertOwner` in a feature handler: the resource exists but is not the caller's. Same body (`Forbidden`)                                                                                                                              |
+| 403    | `csrf_rejected`             | from `CsrfGuard`                                                                                                                                                                                                                      |
+| 404    | `not_found`                 | role, permission, grant or user does not exist (also an unknown `roleId` / `permissionId` in a grant body, or an unknown role in `roleIds`)                                                                                           |
+| 409    | `name_taken`                | role or permission name already used                                                                                                                                                                                                  |
+| 409    | `grant_exists`              | a second grant for the same role + permission                                                                                                                                                                                         |
+| 409    | `in_use`                    | delete of a role or permission that is still referenced (checked, and backstopped by `ON DELETE RESTRICT`: `23001` or `23503`)                                                                                                        |
+| 409    | `action_in_use`             | a permission update removes an action that a grant still lists                                                                                                                                                                        |
+| 409    | `last_admin`                | the change would leave nobody with `rbac@manage` (see Invariant)                                                                                                                                                                      |
+| 503    | `authorization_unavailable` | a dependency of the decision is down: `users` (the user lookup), `rbac_version`, `rbac_snapshot`, or `route_configuration` (a bad declaration). The dependency is logged, never in the body (`Authorization temporarily unavailable`) |
+| 503    | `service_unavailable`       | any unexpected error on an admin route (only `errorName` is logged)                                                                                                                                                                   |
 
 ## Invariant: someone always holds `rbac@manage`
 
@@ -75,7 +111,7 @@ Role `admin` and role `user` have no other protection. Renaming or deleting `use
 
 - Every RBAC write (admin, bootstrap, default role) first takes `SELECT ... FOR UPDATE` on the single `rbac_policy_state` row, so writes serialise and every pre-check is race-free; unique constraints stay as the backstop. Lock order on activation: user row (registration), then policy state. Nothing takes them the other way round.
 - Each write bumps `rbac_policy_state.version` in the same transaction as the change.
-- `PolicyService` holds an in-memory snapshot and compares its version with the database on every `authorize`. On a mismatch it rebuilds the snapshot (one `REPEATABLE READ` read) and replaces the old one only after a complete, validated load. A failed reload is 503 `policy_unavailable`, never a decision on the stale snapshot. Several app instances therefore converge on the next request; nothing is pushed.
+- `PolicyService` holds an in-memory snapshot and compares its version with the database on every `decide`. On a mismatch it rebuilds the snapshot (one `REPEATABLE READ` read) and replaces the old one only after a complete, validated load. A failed reload is 503 `authorization_unavailable` (`rbac_snapshot`; a failed version read is `rbac_version`), never a decision on the stale snapshot. Several app instances therefore converge on the next request; nothing is pushed.
 - All SQL in write and request paths goes through TypeORM repositories (`repo.query`, query builders, `repo.manager`), because only repositories join the `typeorm-transactional` transaction. The one exception is the snapshot loader's own read transaction.
 
 ## Bootstrap and first deploy
@@ -84,12 +120,12 @@ Role `admin` and role `user` have no other protection. Renaming or deleting `use
 
 "Empty" means no rows in `roles`, `permissions` and `role_grants`. Because the invariant keeps at least one role, permission and grant for good, the bootstrap can run only once; a non-empty policy is skipped with an `info` log and nothing is reassigned.
 
-| `RBAC_BOOTSTRAP_ADMIN_USER_ID` | Policy empty | Result                                                                                     |
-| ------------------------------ | ------------ | ------------------------------------------------------------------------------------------ |
-| any                            | no           | skipped (`info`)                                                                           |
-| empty                          | yes          | skipped (`warn`); the app starts, every protected route is 403, public routes work         |
-| set, user exists               | yes          | catalog created, roles assigned (below)                                                    |
-| set, no such user              | yes          | startup fails with an error naming the variable (not the id); a wrong id is a config error |
+| `RBAC_BOOTSTRAP_ADMIN_USER_ID` | Policy empty | Result                                                                                                 |
+| ------------------------------ | ------------ | ------------------------------------------------------------------------------------------------------ |
+| any                            | no           | skipped (`info`)                                                                                       |
+| empty                          | yes          | skipped (`warn`); the app starts, every protected route is 403 `permission_denied`, public routes work |
+| set, user exists               | yes          | catalog created, roles assigned (below)                                                                |
+| set, no such user              | yes          | startup fails with an error naming the variable (not the id); a wrong id is a config error             |
 
 Catalog (descriptions `null`):
 
@@ -103,24 +139,39 @@ After that, `UserRolesService.assignUserRole(userId)` gives a newly activated us
 
 ## Audit and logs
 
-JSON lines through `Logger('RbacAudit')`, each with an explicit field whitelist (no tokens, cookies, bodies, descriptions, snapshot).
+JSON lines through `Logger('RbacAudit')` (`{ event, outcome, ...fields }`), each with an explicit field whitelist: no JWT, `Cookie` / `Set-Cookie`, keys, passwords, challenges, bodies, headers, role or permission lists, snapshot, messages. Errors are logged by `errorName` only, because a message can quote input.
 
 | Event                         | Level | When                                                                                     |
 | ----------------------------- | ----- | ---------------------------------------------------------------------------------------- |
 | `rbac.admin_change`           | log   | after a committed admin write or the bootstrap: actor, operation, entity, policy version |
 | `rbac.admin_rejected`         | warn  | admin route answered 400 / 403 / 404 / 409 / 503: actor, `Controller.handler`, status    |
-| `rbac.access_denied`          | warn  | RBAC denied a request: actor, permission, action, operation                              |
 | `rbac.access_context_failed`  | warn  | the request context could not be read (`errorName`, SQLSTATE)                            |
 | `rbac.policy_reloaded`        | log   | snapshot rebuilt, with its version                                                       |
-| `rbac.policy_reload_failed`   | error | snapshot rebuild failed                                                                  |
+| `rbac.policy_reload_failed`   | error | snapshot rebuild failed (`errorName`, not the message)                                   |
 | `rbac.policy_version_changed` | log   | default role assigned (`source: default_role`)                                           |
 | `rbac.default_role_missing`   | warn  | activation found no `user` role                                                          |
 
-Operations: `role|permission|grant.create|replace|delete`, `user_roles.replace`, `bootstrap`. The guard also logs `rbac.permission_missing`, `rbac.public_conflict`, `rbac.user_missing` and `rbac.authorize_failed` (error) for fail-closed cases. `RbacAdminFilter` gets the operation name from `request.rbacOperation`, set by `AccessGuard`.
+Operations: `role|permission|grant.create|replace|delete`, `user_roles.replace`, `bootstrap`. `RbacAdminFilter` gets the operation name from `request.rbacOperation`, set by `AccessGuard`.
+
+### Authorization decisions (`access.*`)
+
+One line per decision, written by the guard (`RbacAuditService`) and by `assertOwner`. `requestId` is Fastify's `request.id`; `operation` is `Controller.handler`; `policyVersion` is the snapshot version that decided. The resource id appears only after RBAC has allowed the request (`ownership_denied`).
+
+| Event                     | Level | Outcome   | When                                                         | Fields                                                                                                                                                                                                                                                               |
+| ------------------------- | ----- | --------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access.session_rejected` | warn  | `failure` | 401                                                          | `requestId, operation, category`: `missing`, `malformed`, `signature`, `expired`, `claims`, `token_use`, `user_inactive`                                                                                                                                             |
+| `access.denied`           | warn  | `failure` | 403 after a valid session                                    | `requestId, operation, actorUserId, category`, plus `permission, action, policyVersion` for `permission_denied` after a decision. `category`: `csrf_rejected`, `permission_denied`, `ownership_denied` (from `assertOwner`, with `resourceId`, no permission fields) |
+| `access.granted`          | log   | `success` | allowed, method not GET / HEAD / OPTIONS (no per-route flag) | `requestId, operation, actorUserId, permission, action, policyVersion`                                                                                                                                                                                               |
+| `access.unavailable`      | error | `failure` | 503                                                          | `requestId, operation, dependency`: `users`, `rbac_version`, `rbac_snapshot`, `route_configuration`                                                                                                                                                                  |
+| `access.route_invalid`    | error | `failure` | startup scan found a bad declaration                         | `operation, reason` (`missing` or `public_conflict`)                                                                                                                                                                                                                 |
+
+- Public routes and receipt-branch requests write no `access.*` line (a receipt-branch request logs no `access.granted`; the handler logs receipt use).
+- Rejections on admin routes are logged twice on purpose: `access.*` from the guard (the authorization decision audit) and `rbac.admin_rejected` from `RbacAdminFilter` (the admin audit trail).
+- There is no external audit sink: lines go to the local stdout logger, so there is no audit-channel readiness check.
 
 ## Tests
 
-Unit specs mirror the module under `test/unit/modules/rbac/`; locking and rollback are only proved by `test/e2e/rbac.e2e-spec.ts`, because `@Transactional` is mocked in unit specs. The e2e harness (`test/utils/e2e-app.ts`) runs migrations **before** the app initialises (the bootstrap and the snapshot read the tables at startup), forces `RBAC_BOOTSTRAP_ADMIN_USER_ID=''` in `test/setup-env.ts`, and `truncateAll` includes `user_roles`. Suites call `bootstrapWithAdmin` (`test/utils/rbac.fixture.ts`) to create the catalog and an admin session; the fixture also holds a probe controller with a `@RequirePermission` route.
+Unit specs mirror the module under `test/unit/modules/rbac/`; locking and rollback are only proved by `test/e2e/rbac.e2e-spec.ts`, because `@Transactional` is mocked in unit specs. The e2e harness (`test/utils/e2e-app.ts`) runs migrations **before** the app initialises (the bootstrap and the snapshot read the tables at startup), forces `RBAC_BOOTSTRAP_ADMIN_USER_ID=''` in `test/setup-env.ts`, and `truncateAll` includes `user_roles`. Suites call `bootstrapWithAdmin` (`test/utils/rbac.fixture.ts`) to create the catalog and an admin session; the fixture also holds a probe module: routes with `@RequirePermission` (`docs`, `notes`), an ownership route that calls `assertOwner`, a route with `@AcceptReceipt` plus `@RequirePermission`, an unmarked route (for the 503 / readiness cases), and call counters to prove the handler or `decide` did not run. `test/e2e/authorization.e2e-spec.ts` covers the whole chain: order, causes, ownership, receipt, readiness, the refresh contract for clients and log hygiene.
 
 ## Layout
 
@@ -128,7 +179,7 @@ Unit specs mirror the module under `test/unit/modules/rbac/`; locking and rollba
 rbac/
   rbac.module.ts                      APP_GUARD AccessGuard; exports UserRolesService
   roles | permissions | grants | user-roles .controller.ts / .service.ts   admin API
-  policy.service.ts                   snapshot + authorize
+  policy.service.ts                   snapshot + decide
   policy-state.service.ts             policy-state row: lock, version, last-admin query
   policy-writer.service.ts            one transaction per admin write: lock, change, invariant, bump
   rbac-bootstrap.service.ts           one-time catalog
@@ -138,15 +189,18 @@ rbac/
   entities/                           roles, permissions, grants, user_roles, policy state
   filters/rbac-admin.filter.ts        admin controllers: audit + 503 for unexpected errors
   guards/access.guard.ts              the global guard
+  guards/route-declaration.ts         resolveDeclaration: precedence rules
+  route-declarations.service.ts       startup scan, readiness check
   decorators/require-permission.decorator.ts   public API
   policy/snapshot.ts                  immutable in-memory policy
 ```
 
-`@Public()` is in `src/core/access/public.decorator.ts`, so core controllers can use it without depending on a module.
+`@Public()`, `@AcceptReceipt()`, `assertOwner` and the 503 / ownership errors are in `src/core/access/`, so core controllers and other modules can use them without depending on rbac.
 
 ## Not done on purpose
 
-- OpenAPI / Swagger: the project has no OpenAPI tooling (`@nestjs/swagger` is not installed and no route is documented). If the spec requires it, it is its own task.
+- OpenAPI / Swagger (spec §1.3.2, §1.6): the project has no OpenAPI tooling (`@nestjs/swagger` is not installed and no route is documented). It is its own plan.
+- The deletion-status route that `Deletion-Receipt` is meant for: it does not exist, so `@AcceptReceipt` has no production user yet and the branch is tested through a probe.
 - Own-profile routes (`users` `read` / `update` / `delete`): the permission and the `user` grant exist, the endpoints belong to a later module. e2e uses a test-only probe controller.
 - Pushing policy changes to other instances: they pick up the new version on their next request.
 - Cleanup or archiving of anything; there is no soft delete.

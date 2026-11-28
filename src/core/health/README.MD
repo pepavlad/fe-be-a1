@@ -1,6 +1,6 @@
 # Health Module
 
-The Health module provides a health check endpoint at `GET /health`
+The Health module provides a health check endpoint at `GET /health` and a readiness endpoint at `GET /health/ready`. Both are `@Public()`.
 
 ## Enable / Disable
 
@@ -18,6 +18,14 @@ HEALTH_CHECK_ENABLED=true
 ```
 
 **Note:** When disabled (default), the endpoint still responds but skips all health indicators and returns `{ status: 'ok', details: {} }`.
+
+## Readiness: `GET /health/ready`
+
+Answers `200 { status: 'ok' }` when every registered readiness check passes and `503 { status: 'error', failing: [...] }` with the names of the failing checks otherwise. It ignores `HEALTH_CHECK_ENABLED`.
+
+Modules register checks in `ReadinessRegistry` (`readiness.registry.ts`, `register(name, isReady)`). The only check today is `route_configuration`, registered by RBAC's `RouteDeclarationsService`: it fails while any route has a missing or conflicting access declaration (`@Public()` together with a permission pair or a receipt, or no declaration at all). The app still starts and serves traffic; such a route answers 503 `authorization_unavailable`. Missing JWT keys and an unloaded initial policy snapshot abort startup instead, so they never show up here.
+
+**The endpoint is public in the app.** Restricting it to internal infrastructure (load balancer, orchestrator) is the reverse proxy's job; do not expose `/health/ready` to the internet, because the body names the failing checks.
 
 ## Adding New Health Checks
 

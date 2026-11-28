@@ -20,22 +20,25 @@ Tokens, the OTP and the link secret are never in a response body, a JS-readable 
 
 Error bodies are `{ statusCode, code, message, ...extra }`.
 
-| Status | `code`                 | When                                                                                                                                                  |
-| ------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | _(validation)_         | Nest's default body: bad email, empty password, malformed `attemptId`, confirm body with both or neither of `{attemptId, code}` / `{token}`           |
-| 400    | `invalid_confirmation` | unknown / consumed / expired attempt or token, wrong code, body shape that does not match the attempt's method (no counter change)                    |
-| 401    | `invalid_credentials`  | login and confirm/resend user check. Same code, text and shape for unknown email, wrong password, `pending`, `blocked`, `deleting`, `deleted`         |
-| 401    | `invalid_session`      | every access / refresh failure (missing cookie, bad signature, wrong `token_use`, expired, unknown or non-active user); the reason is never revealed  |
-| 403    | `csrf_rejected`        | see CSRF below                                                                                                                                        |
-| 429    | `attempts_exhausted`   | the 5 code tries are used up                                                                                                                          |
-| 429    | `resend_too_soon`      | resend within 60 s, or a new login within 60 s of the user's latest attempt (even a consumed one); `Retry-After` and `retryAfterSeconds` say how long |
-| 429    | _(throttler)_          | per-IP rate limit; sent as Nest's default `{ statusCode, message }`                                                                                   |
-| 503    | `mail_unavailable`     | the email could not be sent; the attempt stays and can be resent                                                                                      |
-| 503    | `service_unavailable`  | any unexpected error (DB down, signing failure), in auth routes and in `AccessTokenGuard`                                                             |
+| Status | `code`                      | When                                                                                                                                                            |
+| ------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | _(validation)_              | Nest's default body: bad email, empty password, malformed `attemptId`, confirm body with both or neither of `{attemptId, code}` / `{token}`                     |
+| 400    | `invalid_confirmation`      | unknown / consumed / expired attempt or token, wrong code, body shape that does not match the attempt's method (no counter change)                              |
+| 401    | `invalid_credentials`       | login and confirm/resend user check. Same code, text and shape for unknown email, wrong password, `pending`, `blocked`, `deleting`, `deleted`                   |
+| 401    | `invalid_session`           | every access / refresh failure (missing cookie, bad signature, wrong `token_use`, expired, unknown or non-active user); the reason is never revealed            |
+| 403    | `csrf_rejected`             | see CSRF below                                                                                                                                                  |
+| 429    | `attempts_exhausted`        | the 5 code tries are used up                                                                                                                                    |
+| 429    | `resend_too_soon`           | resend within 60 s, or a new login within 60 s of the user's latest attempt (even a consumed one); `Retry-After` and `retryAfterSeconds` say how long           |
+| 429    | _(throttler)_               | per-IP rate limit; sent as Nest's default `{ statusCode, message }`                                                                                             |
+| 503    | `mail_unavailable`          | the email could not be sent; the attempt stays and can be resent                                                                                                |
+| 503    | `service_unavailable`       | any unexpected error (DB down, signing failure) in auth routes (login, confirm, resend, refresh, logout)                                                        |
+| 503    | `authorization_unavailable` | `AccessTokenGuard` could not look the user up (DB down). Only on protected routes of other modules, never from `/auth/*`; the body says nothing about the cause |
 
 **Codes differ from registration on purpose (for now).** Auth codes are lower_snake because the auth spec (§1.4) fixed them that way (`invalid_credentials`, `invalid_session`, `csrf_rejected`), and the rest follow it. Registration uses UPPER_SNAKE and answers an exhausted code as `400 ATTEMPTS_EXHAUSTED`, where auth answers `429 attempts_exhausted`. Neither is changed until the owner decides on one convention; a client must not assume they match.
 
-Unexpected errors are never a 401: a DB outage during `refresh` or a guarded request is a 503, so a client does not drop a good session. Only the error message is logged, never the stack or the object. `AccessTokenGuard` logs the same way.
+Unexpected errors are never a 401: a DB outage during `refresh` is 503 `service_unavailable` and during a guarded request 503 `authorization_unavailable`, so a client does not drop a good session. Auth routes log only the error message, never the stack or the object; `AccessTokenGuard` logs `errorName` only (`auth.access_lookup_failed`).
+
+**401 reasons are internal only.** The body is always `invalid_session` / `Invalid session`. The reason (`missing`, `malformed`, `signature`, `expired`, `claims`, `token_use`, `user_inactive`) goes only to the `access.session_rejected` log line (see the RBAC README); a client cannot tell them apart.
 
 ## Tokens and cookies
 
@@ -87,12 +90,26 @@ The `auth` and `registration` throttlers are both named; `ThrottlerGuard` applie
 
 ## Connecting RBAC
 
-RBAC is built (`modules/rbac`, see its README). Its global `AccessGuard` already runs `CsrfGuard` and `AccessTokenGuard` for every route that is not `@Public()`, so a new route does not add them itself.
+RBAC is built (`modules/rbac`, see its README). Its global `AccessGuard` already runs `AccessTokenGuard` and then `CsrfGuard` for every route that is not `@Public()`, so a new route does not add them itself.
 
-- A new protected route declares `@RequirePermission(permission, action)` and reads the user with `@CurrentUserId()` (import it from `auth/decorators/current-user-id.decorator.ts`, it is not a module export). A route with neither that nor `@Public()` is 403.
+- A new protected route declares `@RequirePermission(permission, action)` and reads the user with `@CurrentUserId()` (import it from `auth/decorators/current-user-id.decorator.ts`, it is not a module export). A route with neither that nor `@Public()` is 503 `authorization_unavailable` (and `/health/ready` fails). The order is access token, then CSRF, then RBAC; see the RBAC README.
 - A route that must stay open (like this controller) is marked `@Public()` (`src/core/access/public.decorator.ts`); then only its own guards run.
 - The JWT carries no roles; RBAC loads them from its own tables. Auth never depends on RBAC.
 - `AuthModule` exports `AccessTokenGuard`, `CsrfGuard`, and `AuthService` / `AuthConfig` (only because the guards depend on them); `RbacModule` imports it.
+
+## Client contract
+
+For a client of the protected routes (spec §1.3.3). The client never reads the JWT or computes `exp`: the cookies are HttpOnly and the server's answer is the only source of truth. With another origin, the original request, the refresh and the retry all use `credentials: "include"` (and `X-CSRF-Protection: 1` on non-safe methods).
+
+1. On the first 401 `invalid_session` from a protected operation, pause the other requests that got the same error.
+2. If a refresh is already running, join its result; never send a second `POST /auth/refresh`.
+3. On refresh `204`, retry each paused request once with the new cookies.
+4. If a retry is 401 again, do not refresh any more: clear the local user state and show the login.
+5. On refresh `401`, do the same: clear the state and show the login.
+6. On refresh `503`, keep the user state and do not loop: show a temporary error and allow a manual retry later.
+7. A `403` or `503` from the original operation never starts a refresh.
+
+Refresh is the only reaction to 401 `invalid_session`. The retry is safe because the guard answers 401 before the handler runs, so the business operation never started. A lost response without a confirmed 401 is not retried automatically, and a body that cannot be replayed (a stream) needs a new user action. The client logs the refresh outcome (`204`, `401` or `503`, no cookie contents or tokens). The server side of this contract is pinned by `test/e2e/authorization.e2e-spec.ts` (401 from the guard, refresh 204 / 401 / 503); there is no client code in this repo.
 
 ## Layout
 
