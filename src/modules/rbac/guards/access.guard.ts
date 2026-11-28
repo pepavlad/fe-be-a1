@@ -1,39 +1,48 @@
-import {
-  CanActivate,
-  ExecutionContext,
-  Injectable,
-  Logger,
-} from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { FastifyRequest } from 'fastify';
 
-import { IS_PUBLIC_KEY } from '@/core/access/public.decorator';
+import { AuthorizationUnavailableError } from '@/core/access/access.errors';
+import {
+  CsrfRejectedError,
+  InvalidSessionError,
+} from '@/modules/auth/auth.errors';
 import { AccessTokenGuard } from '@/modules/auth/guards/access-token.guard';
 import { CsrfGuard } from '@/modules/auth/guards/csrf.guard';
 
-import { PERMISSION_KEY } from '../decorators/require-permission.decorator';
 import { PolicyService } from '../policy.service';
 import { RbacAuditService } from '../rbac-audit.service';
-import { AccessDeniedError, PolicyUnavailableError } from '../rbac.errors';
-import { RequiredPermission } from '../rbac.types';
+import { PermissionDeniedError } from '../rbac.errors';
+import { PolicyDecision } from '../rbac.types';
+import { resolveDeclaration } from './route-declaration';
+
+/** No `access.granted` line for these; every other method is logged. */
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
- * Global guard (APP_GUARD): every route is denied unless it is `@Public()` or
- * names a `@RequirePermission` the caller's roles grant. Order: CSRF, access
- * token (their 401/403/503 pass through), then RBAC. Runs before route guards
- * and pipes, so an unauthorised caller never learns whether a resource exists.
- * Fails closed: missing metadata or user id is 403, any other error is 503.
+ * Global guard (APP_GUARD). Runs before route guards and pipes, so an
+ * unauthorised caller never learns whether a resource exists. The order is
+ * fixed and fails closed:
  *
- * Public: a handler `@Public()`, or a class `@Public()` whose handler has no
- * `@RequirePermission` of its own (a handler permission always wins over a
- * class `@Public()`). A handler with both `@Public()` and `@RequirePermission`
- * is a configuration error: 403 and an error log (`rbac.public_conflict`).
- * A `false` from `CsrfGuard` or `AccessTokenGuard` is a 403 too.
+ * 1. Declaration (`resolveDeclaration`). Missing or conflicting: 503
+ *    `authorization_unavailable` (`route_configuration`), no check runs.
+ *    `@Public()`: allowed, nothing else runs.
+ * 2. Receipt: a route with `@AcceptReceipt(header)` whose header is non-empty
+ *    after trimming is allowed without a session; the handler verifies the
+ *    receipt and `request.userId` stays unset.
+ * 3. Access token: 401 `invalid_session` (`access.session_rejected`), or 503
+ *    `users` when the user lookup fails or yields no user id.
+ * 4. CSRF, only for a valid session: 403 `csrf_rejected`.
+ * 5. RBAC: no permission pair (receipt-only route) or a denial is 403
+ *    `permission_denied`; an unavailable policy is 503 (`rbac_version` /
+ *    `rbac_snapshot`, also for any unexpected error).
+ *
+ * Every rejection is audited with the request id and operation; an allowed
+ * non-safe request logs `access.granted` with the policy version.
+ * `request.rbacOperation` is set first, for `RbacAdminFilter`.
  */
 @Injectable()
 export class AccessGuard implements CanActivate {
-  private readonly logger = new Logger(AccessGuard.name);
-
   constructor(
     private readonly reflector: Reflector,
     private readonly csrf: CsrfGuard,
@@ -45,75 +54,128 @@ export class AccessGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const handler = context.getHandler();
     const cls = context.getClass();
-    const targets = [handler, cls];
     const operation = `${cls.name}.${handler.name}`;
-    const handlerPublic =
-      this.reflector.get<boolean | undefined>(IS_PUBLIC_KEY, handler) === true;
-    const handlerPermission = this.reflector.get<
-      RequiredPermission | undefined
-    >(PERMISSION_KEY, handler);
-    if (handlerPublic && handlerPermission !== undefined) {
-      this.logger.error(
-        JSON.stringify({ event: 'rbac.public_conflict', operation }),
-      );
-      throw new AccessDeniedError();
-    }
-    if (handlerPublic) return true;
-    if (
-      this.reflector.get<boolean | undefined>(IS_PUBLIC_KEY, cls) === true &&
-      handlerPermission === undefined
-    ) {
-      return true;
-    }
-
     const request = context.switchToHttp().getRequest<FastifyRequest>();
     request.rbacOperation = operation;
+    const requestId = request.id;
 
-    if (!this.csrf.canActivate(context)) throw new AccessDeniedError();
-    if (!(await this.accessToken.canActivate(context))) {
-      throw new AccessDeniedError();
-    }
-
-    const required = this.reflector.getAllAndOverride<
-      RequiredPermission | undefined
-    >(PERMISSION_KEY, targets);
-    if (required === undefined) {
-      this.logger.error(
-        JSON.stringify({ event: 'rbac.permission_missing', operation }),
+    const decl = resolveDeclaration(this.reflector, handler, cls);
+    if (decl.kind === 'invalid') {
+      throw this.unavailable(
+        requestId,
+        operation,
+        new AuthorizationUnavailableError('route_configuration'),
       );
-      throw new AccessDeniedError();
     }
+    if (decl.kind === 'public') return true;
 
-    const userId = request.userId;
-    if (userId === undefined) {
-      this.logger.error(
-        JSON.stringify({ event: 'rbac.user_missing', operation }),
-      );
-      throw new AccessDeniedError();
+    if (decl.receiptHeader !== null) {
+      const value = request.headers[decl.receiptHeader];
+      if (typeof value === 'string' && value.trim() !== '') return true;
     }
 
     try {
-      await this.policy.authorize(userId, required.permission, required.action);
+      await this.accessToken.canActivate(context);
     } catch (err) {
-      if (err instanceof AccessDeniedError) {
-        this.audit.accessDenied({
-          actorUserId: userId,
-          permission: required.permission,
-          action: required.action,
+      if (err instanceof InvalidSessionError) {
+        this.audit.sessionRejected({
+          requestId,
           operation,
+          category: err.reason,
         });
-        throw err;
+      } else if (err instanceof AuthorizationUnavailableError) {
+        this.unavailable(requestId, operation, err);
       }
-      if (err instanceof PolicyUnavailableError) throw err;
-      this.logger.error(
-        JSON.stringify({
-          event: 'rbac.authorize_failed',
-          operation,
-          errorName: err instanceof Error ? err.name : 'unknown',
-        }),
+      throw err;
+    }
+    const userId = request.userId;
+    if (userId === undefined) {
+      throw this.unavailable(
+        requestId,
+        operation,
+        new AuthorizationUnavailableError('users'),
       );
-      throw new PolicyUnavailableError();
+    }
+
+    try {
+      this.csrf.canActivate(context);
+    } catch (err) {
+      if (err instanceof CsrfRejectedError) {
+        this.audit.accessDenied({
+          requestId,
+          operation,
+          actorUserId: userId,
+          category: 'csrf_rejected',
+        });
+      }
+      throw err;
+    }
+
+    const required = decl.required;
+    if (required === null) {
+      this.audit.accessDenied({
+        requestId,
+        operation,
+        actorUserId: userId,
+        category: 'permission_denied',
+      });
+      throw new PermissionDeniedError();
+    }
+
+    let decision: PolicyDecision;
+    try {
+      decision = await this.policy.decide(
+        userId,
+        required.permission,
+        required.action,
+      );
+    } catch (err) {
+      throw this.unavailable(
+        requestId,
+        operation,
+        err instanceof AuthorizationUnavailableError
+          ? err
+          : new AuthorizationUnavailableError('rbac_snapshot'),
+      );
+    }
+
+    if (!decision.allowed) {
+      this.audit.accessDenied({
+        requestId,
+        operation,
+        actorUserId: userId,
+        category: 'permission_denied',
+        permission: required.permission,
+        action: required.action,
+        policyVersion: decision.policyVersion,
+      });
+      throw new PermissionDeniedError();
+    }
+
+    if (!SAFE_METHODS.has(request.method.toUpperCase())) {
+      this.audit.accessGranted({
+        requestId,
+        operation,
+        actorUserId: userId,
+        permission: required.permission,
+        action: required.action,
+        policyVersion: decision.policyVersion,
+      });
     }
     return true;
+  }
+
+  /** Audits the 503 and hands the error back for the caller to throw. */
+  private unavailable(
+    requestId: string,
+    operation: string,
+    err: AuthorizationUnavailableError,
+  ): AuthorizationUnavailableError {
+    this.audit.authorizationUnavailable({
+      requestId,
+      operation,
+      dependency: err.dependency,
+    });
+    return err;
   }
 }

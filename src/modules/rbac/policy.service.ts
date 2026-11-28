@@ -1,15 +1,16 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 
+import { AuthorizationUnavailableError } from '@/core/access/access.errors';
+
 import { AccessContext, PolicyStateService } from './policy-state.service';
 import { buildSnapshot, isAllowed } from './policy/snapshot';
 import { RbacAuditService } from './rbac-audit.service';
 import { RbacBootstrapService } from './rbac-bootstrap.service';
 import { AUTHORIZE_MAX_ATTEMPTS } from './rbac.constants';
-import { AccessDeniedError, PolicyUnavailableError } from './rbac.errors';
-import { PolicySnapshot } from './rbac.types';
+import { PolicyDecision, PolicySnapshot } from './rbac.types';
 
 /**
- * Owns the in-memory policy snapshot. Every `authorize` compares the snapshot
+ * Owns the in-memory policy snapshot. Every `decide` compares the snapshot
  * version with the database; on a mismatch the snapshot is rebuilt and only a
  * fully built one replaces the old. A failed reload is 503, never a decision
  * on the stale snapshot.
@@ -35,19 +36,23 @@ export class PolicyService implements OnModuleInit {
     await this.reload();
   }
 
-  /** Resolves when allowed; throws `AccessDeniedError` or `PolicyUnavailableError`. */
-  async authorize(
+  /**
+   * Allowed or not, with the version of the snapshot that decided. Throws only
+   * `AuthorizationUnavailableError`: `rbac_version` when the version/roles read
+   * fails, `rbac_snapshot` when a reload fails or the versions keep moving.
+   */
+  async decide(
     userId: string,
     permission: string,
     action: string,
-  ): Promise<void> {
+  ): Promise<PolicyDecision> {
     for (let attempt = 0; attempt < AUTHORIZE_MAX_ATTEMPTS; attempt++) {
       let ctx: AccessContext;
       try {
         ctx = await this.state.readAccessContext(userId);
       } catch (err) {
         this.audit.accessContextFailed(describeError(err));
-        throw new PolicyUnavailableError();
+        throw new AuthorizationUnavailableError('rbac_version');
       }
 
       let snapshot = this.snapshot;
@@ -55,16 +60,18 @@ export class PolicyService implements OnModuleInit {
         try {
           snapshot = await this.reload();
         } catch {
-          throw new PolicyUnavailableError();
+          throw new AuthorizationUnavailableError('rbac_snapshot');
         }
         // Reloaded past (or behind) the version just read: read again.
         if (snapshot.version !== ctx.version) continue;
       }
 
-      if (isAllowed(snapshot, ctx.roleIds, permission, action)) return;
-      throw new AccessDeniedError();
+      return {
+        allowed: isAllowed(snapshot, ctx.roleIds, permission, action),
+        policyVersion: snapshot.version,
+      };
     }
-    throw new PolicyUnavailableError();
+    throw new AuthorizationUnavailableError('rbac_snapshot');
   }
 
   /** Single-flight: concurrent callers share one load. */
@@ -82,8 +89,9 @@ export class PolicyService implements OnModuleInit {
       this.audit.policyReloaded(snapshot.version);
       return snapshot;
     } catch (err) {
+      // Name only: a message (e.g. a pg error) can quote input.
       this.audit.policyReloadFailed(
-        err instanceof Error ? err.message : 'unknown error',
+        err instanceof Error ? err.name : 'unknown',
       );
       throw err;
     }

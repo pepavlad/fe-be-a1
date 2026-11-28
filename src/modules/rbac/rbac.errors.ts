@@ -1,8 +1,7 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 
 export const RbacErrorCode = {
-  Forbidden: 'forbidden',
-  PolicyUnavailable: 'policy_unavailable',
+  PermissionDenied: 'permission_denied',
   NotFound: 'not_found',
   NameTaken: 'name_taken',
   GrantExists: 'grant_exists',
@@ -25,21 +24,10 @@ abstract class RbacError extends HttpException {
   }
 }
 
-/** One body for every denial: never says which role/permission is missing. */
-export class AccessDeniedError extends RbacError {
+/** One body for every RBAC denial: never says which role/permission is missing. */
+export class PermissionDeniedError extends RbacError {
   constructor() {
-    super(HttpStatus.FORBIDDEN, RbacErrorCode.Forbidden, 'Forbidden');
-  }
-}
-
-/** The database or a current policy snapshot is unavailable. */
-export class PolicyUnavailableError extends RbacError {
-  constructor() {
-    super(
-      HttpStatus.SERVICE_UNAVAILABLE,
-      RbacErrorCode.PolicyUnavailable,
-      'Access policy temporarily unavailable',
-    );
+    super(HttpStatus.FORBIDDEN, RbacErrorCode.PermissionDenied, 'Forbidden');
   }
 }
 

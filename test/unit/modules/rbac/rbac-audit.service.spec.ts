@@ -42,18 +42,11 @@ describe('RbacAuditService', () => {
       status: 409,
       ...LEAKS,
     } as never);
-    audit.accessDenied({
-      actorUserId: 'u2',
-      permission: 'users',
-      action: 'list',
-      operation: 'UsersController.list',
-      ...LEAKS,
-    } as never);
 
     const lines = [log, warn, error].flatMap((spy) =>
       (spy.mock.calls as unknown[][]).map((c) => String(c[0])),
     );
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(2);
     for (const line of lines) {
       expect(line).not.toContain('cookie');
       expect(line).not.toContain('description');
@@ -79,21 +72,13 @@ describe('RbacAuditService', () => {
         operation: 'RolesController.create',
         status: 409,
       },
-      {
-        event: 'rbac.access_denied',
-        outcome: 'failure',
-        actorUserId: 'u2',
-        permission: 'users',
-        action: 'list',
-        operation: 'UsersController.list',
-      },
     ]);
   });
 
   it('logs policy lifecycle events at their levels', () => {
     audit.policyReloaded(3);
     audit.policyVersionChanged(4, 'default_role');
-    audit.policyReloadFailed('connection refused');
+    audit.policyReloadFailed('QueryFailedError');
 
     expect(parsed(log)).toEqual([
       { event: 'rbac.policy_reloaded', outcome: 'success', policyVersion: 3 },
@@ -108,7 +93,7 @@ describe('RbacAuditService', () => {
       {
         event: 'rbac.policy_reload_failed',
         outcome: 'failure',
-        reason: 'connection refused',
+        errorName: 'QueryFailedError',
       },
     ]);
     expect(warn).not.toHaveBeenCalled();
@@ -161,5 +146,130 @@ describe('RbacAuditService', () => {
         role: 'user',
       },
     ]);
+  });
+
+  describe('access decisions', () => {
+    const lines = () =>
+      [log, warn, error].flatMap((spy) =>
+        (spy.mock.calls as unknown[][]).map((c) => String(c[0])),
+      );
+    const noLeaks = () => {
+      for (const line of lines()) {
+        expect(line).not.toContain('cookie');
+        expect(line).not.toContain(LEAKS.cookie);
+        expect(line).not.toContain(LEAKS.description);
+      }
+    };
+
+    it('sessionRejected warns with requestId, operation and category only', () => {
+      audit.sessionRejected({
+        requestId: 'req-1',
+        operation: 'DocsController.read',
+        category: 'expired',
+        ...LEAKS,
+      } as never);
+
+      expect(parsed(warn)).toEqual([
+        {
+          event: 'access.session_rejected',
+          outcome: 'failure',
+          requestId: 'req-1',
+          operation: 'DocsController.read',
+          category: 'expired',
+        },
+      ]);
+      expect(log).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+      noLeaks();
+    });
+
+    it('accessDenied warns with the decision fields only', () => {
+      audit.accessDenied({
+        requestId: 'req-2',
+        operation: 'DocsController.write',
+        actorUserId: 'u1',
+        category: 'permission_denied',
+        permission: 'docs',
+        action: 'write',
+        policyVersion: 7,
+        ...LEAKS,
+      } as never);
+      audit.accessDenied({
+        requestId: 'req-3',
+        operation: 'DocsController.write',
+        actorUserId: 'u1',
+        category: 'csrf_rejected',
+      });
+
+      expect(parsed(warn)).toEqual([
+        {
+          event: 'access.denied',
+          outcome: 'failure',
+          requestId: 'req-2',
+          operation: 'DocsController.write',
+          actorUserId: 'u1',
+          category: 'permission_denied',
+          permission: 'docs',
+          action: 'write',
+          policyVersion: 7,
+        },
+        {
+          event: 'access.denied',
+          outcome: 'failure',
+          requestId: 'req-3',
+          operation: 'DocsController.write',
+          actorUserId: 'u1',
+          category: 'csrf_rejected',
+        },
+      ]);
+      noLeaks();
+    });
+
+    it('accessGranted logs with the decision fields only', () => {
+      audit.accessGranted({
+        requestId: 'req-4',
+        operation: 'DocsController.write',
+        actorUserId: 'u1',
+        permission: 'docs',
+        action: 'write',
+        policyVersion: 7,
+        ...LEAKS,
+      } as never);
+
+      expect(parsed(log)).toEqual([
+        {
+          event: 'access.granted',
+          outcome: 'success',
+          requestId: 'req-4',
+          operation: 'DocsController.write',
+          actorUserId: 'u1',
+          permission: 'docs',
+          action: 'write',
+          policyVersion: 7,
+        },
+      ]);
+      expect(warn).not.toHaveBeenCalled();
+      noLeaks();
+    });
+
+    it('authorizationUnavailable errors with requestId, operation and dependency only', () => {
+      audit.authorizationUnavailable({
+        requestId: 'req-5',
+        operation: 'DocsController.read',
+        dependency: 'rbac_snapshot',
+        ...LEAKS,
+      } as never);
+
+      expect(parsed(error)).toEqual([
+        {
+          event: 'access.unavailable',
+          outcome: 'failure',
+          requestId: 'req-5',
+          operation: 'DocsController.read',
+          dependency: 'rbac_snapshot',
+        },
+      ]);
+      noLeaks();
+    });
   });
 });

@@ -1,14 +1,14 @@
 import { HttpException } from '@nestjs/common';
 
+import * as rbacErrors from '@/modules/rbac/rbac.errors';
 import {
-  AccessDeniedError,
   ActionInUseError,
   GrantExistsError,
   InUseError,
   LastAdminError,
   NameTakenError,
   NotFoundError,
-  PolicyUnavailableError,
+  PermissionDeniedError,
   RbacErrorCode,
   RbacServiceUnavailableError,
   UnknownActionError,
@@ -16,12 +16,11 @@ import {
 
 describe('rbac errors', () => {
   it.each<[string, () => HttpException, number, string]>([
-    ['AccessDeniedError', () => new AccessDeniedError(), 403, 'forbidden'],
     [
-      'PolicyUnavailableError',
-      () => new PolicyUnavailableError(),
-      503,
-      'policy_unavailable',
+      'PermissionDeniedError',
+      () => new PermissionDeniedError(),
+      403,
+      'permission_denied',
     ],
     ['NotFoundError', () => new NotFoundError(), 404, 'not_found'],
     ['NameTakenError', () => new NameTakenError(), 409, 'name_taken'],
@@ -53,11 +52,21 @@ describe('rbac errors', () => {
     expect(Object.values(RbacErrorCode)).toContain(code);
   });
 
-  it('AccessDeniedError body is exactly the generic 403', () => {
-    expect(new AccessDeniedError().getResponse()).toEqual({
+  it('PermissionDeniedError body is exactly the generic 403', () => {
+    expect(new PermissionDeniedError().getResponse()).toEqual({
       statusCode: 403,
-      code: 'forbidden',
+      code: 'permission_denied',
       message: 'Forbidden',
     });
+  });
+
+  it('the old access codes are gone', () => {
+    expect(RbacErrorCode).toMatchObject({
+      PermissionDenied: 'permission_denied',
+    });
+    expect(Object.values(RbacErrorCode)).not.toContain('forbidden');
+    expect(Object.values(RbacErrorCode)).not.toContain('policy_unavailable');
+    expect(Object.keys(rbacErrors)).not.toContain('AccessDeniedError');
+    expect(Object.keys(rbacErrors)).not.toContain('PolicyUnavailableError');
   });
 });

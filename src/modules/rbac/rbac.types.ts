@@ -23,6 +23,12 @@ export interface PolicySnapshot {
   >;
 }
 
+/** Outcome of `PolicyService.decide`, with the snapshot version it was made on. */
+export interface PolicyDecision {
+  allowed: boolean;
+  policyVersion: number;
+}
+
 export interface RequiredPermission {
   permission: string;
   action: string;

@@ -8,9 +8,9 @@ import {
 
 import { RbacAdminFilter } from '@/modules/rbac/filters/rbac-admin.filter';
 import {
-  AccessDeniedError,
   NameTakenError,
   NotFoundError,
+  PermissionDeniedError,
 } from '@/modules/rbac/rbac.errors';
 
 function setup(request: Record<string, unknown> = {}) {
@@ -56,7 +56,7 @@ describe('RbacAdminFilter', () => {
 
   it.each([
     [new BadRequestException(['name must match']), 400],
-    [new AccessDeniedError(), 403],
+    [new PermissionDeniedError(), 403],
     [new NotFoundError(), 404],
   ])('audits %s as a rejection', (err, status) => {
     const { host, audit, filter } = setup();

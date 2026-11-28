@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import type { UnavailableDependency } from '@/core/access/access.errors';
+import type { SessionRejectReason } from '@/modules/auth/auth.types';
+
 import { USER_ROLE } from './rbac.constants';
 import { AdminOperation, EntityType } from './rbac.types';
 
@@ -28,12 +31,36 @@ interface AccessContextFailedContext {
   code?: string;
 }
 
-interface AccessDeniedContext {
+/** Fields every `access.*` line starts with. */
+interface AccessRequestContext {
+  /** Fastify's `request.id`. */
+  requestId: string;
+  /** `Controller.handler` of the route. */
+  operation: string;
+}
+
+interface SessionRejectedContext extends AccessRequestContext {
+  category: SessionRejectReason;
+}
+
+interface AccessDeniedContext extends AccessRequestContext {
+  actorUserId: string;
+  category: 'permission_denied' | 'csrf_rejected';
+  /** Absent when the denial came before a policy decision. */
+  permission?: string;
+  action?: string;
+  policyVersion?: number;
+}
+
+interface AccessGrantedContext extends AccessRequestContext {
   actorUserId: string;
   permission: string;
   action: string;
-  /** `Controller.handler` of the denied route. */
-  operation: string;
+  policyVersion: number;
+}
+
+interface AuthorizationUnavailableContext extends AccessRequestContext {
+  dependency: UnavailableDependency;
 }
 
 /**
@@ -63,12 +90,46 @@ export class RbacAuditService {
     });
   }
 
+  /** 401 from the access token (the reason is for logs only). */
+  sessionRejected(ctx: SessionRejectedContext): void {
+    this.write('warn', 'access.session_rejected', 'failure', {
+      requestId: ctx.requestId,
+      operation: ctx.operation,
+      category: ctx.category,
+    });
+  }
+
+  /** 403 after a valid session: CSRF, or RBAC (with the decision when there was one). */
   accessDenied(ctx: AccessDeniedContext): void {
-    this.write('warn', 'rbac.access_denied', 'failure', {
+    this.write('warn', 'access.denied', 'failure', {
+      requestId: ctx.requestId,
+      operation: ctx.operation,
+      actorUserId: ctx.actorUserId,
+      category: ctx.category,
+      permission: ctx.permission,
+      action: ctx.action,
+      policyVersion: ctx.policyVersion,
+    });
+  }
+
+  /** An allowed request with a non-safe method. */
+  accessGranted(ctx: AccessGrantedContext): void {
+    this.write('log', 'access.granted', 'success', {
+      requestId: ctx.requestId,
+      operation: ctx.operation,
       actorUserId: ctx.actorUserId,
       permission: ctx.permission,
       action: ctx.action,
+      policyVersion: ctx.policyVersion,
+    });
+  }
+
+  /** 503: a dependency of the decision (or the route's declaration) is unavailable. */
+  authorizationUnavailable(ctx: AuthorizationUnavailableContext): void {
+    this.write('error', 'access.unavailable', 'failure', {
+      requestId: ctx.requestId,
       operation: ctx.operation,
+      dependency: ctx.dependency,
     });
   }
 
@@ -85,8 +146,9 @@ export class RbacAuditService {
     });
   }
 
-  policyReloadFailed(reason: string): void {
-    this.write('error', 'rbac.policy_reload_failed', 'failure', { reason });
+  /** `errorName` is `Error.name`; never the message (it may quote input). */
+  policyReloadFailed(errorName: string): void {
+    this.write('error', 'rbac.policy_reload_failed', 'failure', { errorName });
   }
 
   policyVersionChanged(version: number, source: string): void {

@@ -1,11 +1,8 @@
+import { AuthorizationUnavailableError } from '@/core/access/access.errors';
 import { PolicyService } from '@/modules/rbac/policy.service';
 import { PolicyStateService } from '@/modules/rbac/policy-state.service';
 import { RbacAuditService } from '@/modules/rbac/rbac-audit.service';
 import { RbacBootstrapService } from '@/modules/rbac/rbac-bootstrap.service';
-import {
-  AccessDeniedError,
-  PolicyUnavailableError,
-} from '@/modules/rbac/rbac.errors';
 import { PolicyRows } from '@/modules/rbac/rbac.types';
 
 const ROLE = 'role-1';
@@ -53,6 +50,21 @@ function setup(ready: Promise<void> = Promise.resolve()) {
   return { state, audit, service };
 }
 
+/** Rejects with `AuthorizationUnavailableError` for `dependency`. */
+async function expectUnavailable(
+  p: Promise<unknown>,
+  dependency: string,
+): Promise<void> {
+  const err = await p.then(
+    () => {
+      throw new Error('expected rejection');
+    },
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(AuthorizationUnavailableError);
+  expect((err as AuthorizationUnavailableError).dependency).toBe(dependency);
+}
+
 async function initialised(initial: PolicyRows = rows(1)) {
   const f = setup();
   f.state.loadRows.mockResolvedValueOnce(initial);
@@ -69,9 +81,10 @@ describe('PolicyService', () => {
         roleIds: [ROLE],
       });
 
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).resolves.toBeUndefined();
+      await expect(f.service.decide('u1', 'users', 'read')).resolves.toEqual({
+        allowed: true,
+        policyVersion: 1,
+      });
       expect(f.state.loadRows).toHaveBeenCalledTimes(1);
     });
 
@@ -106,16 +119,18 @@ describe('PolicyService', () => {
     });
   });
 
-  describe('authorize', () => {
-    it('allows without reloading when versions match', async () => {
-      const f = await initialised();
+  describe('decide', () => {
+    it('allows with the snapshot version', async () => {
+      const f = await initialised(rows(7));
       f.state.readAccessContext.mockResolvedValue({
-        version: 1,
+        version: 7,
         roleIds: [ROLE],
       });
 
-      await f.service.authorize('u1', 'users', 'read');
-
+      await expect(f.service.decide('u1', 'users', 'read')).resolves.toEqual({
+        allowed: true,
+        policyVersion: 7,
+      });
       expect(f.state.readAccessContext).toHaveBeenCalledWith('u1');
       expect(f.state.loadRows).toHaveBeenCalledTimes(1);
     });
@@ -127,9 +142,27 @@ describe('PolicyService', () => {
         roleIds: [OTHER_ROLE],
       });
 
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).rejects.toBeInstanceOf(AccessDeniedError);
+      await expect(f.service.decide('u1', 'users', 'read')).resolves.toEqual({
+        allowed: false,
+        policyVersion: 1,
+      });
+    });
+
+    it('denies an unknown permission or action', async () => {
+      const f = await initialised();
+      f.state.readAccessContext.mockResolvedValue({
+        version: 1,
+        roleIds: [ROLE],
+      });
+
+      await expect(f.service.decide('u1', 'nope', 'read')).resolves.toEqual({
+        allowed: false,
+        policyVersion: 1,
+      });
+      await expect(f.service.decide('u1', 'users', 'nope')).resolves.toEqual({
+        allowed: false,
+        policyVersion: 1,
+      });
     });
 
     it('reloads when the database version moved', async () => {
@@ -140,13 +173,14 @@ describe('PolicyService', () => {
       });
       f.state.loadRows.mockResolvedValueOnce(rows(2, true));
 
-      await expect(
-        f.service.authorize('u1', 'users', 'list'),
-      ).resolves.toBeUndefined();
+      await expect(f.service.decide('u1', 'users', 'list')).resolves.toEqual({
+        allowed: true,
+        policyVersion: 2,
+      });
       expect(f.state.loadRows).toHaveBeenCalledTimes(2);
     });
 
-    it('503 and keeps denying when the reload fails', async () => {
+    it('reload fails: 503 rbac_snapshot and the old snapshot is not used', async () => {
       // v1 would allow `read`; after v2 is committed the reload fails.
       const f = await initialised(rows(1));
       f.state.readAccessContext.mockResolvedValue({
@@ -155,26 +189,30 @@ describe('PolicyService', () => {
       });
       f.state.loadRows.mockRejectedValue(new Error('db down'));
 
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).rejects.toBeInstanceOf(PolicyUnavailableError);
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      await expectUnavailable(
+        f.service.decide('u1', 'users', 'read'),
+        'rbac_snapshot',
+      );
+      await expectUnavailable(
+        f.service.decide('u1', 'users', 'read'),
+        'rbac_snapshot',
+      );
 
       f.state.loadRows.mockReset().mockResolvedValueOnce(rows(2));
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).resolves.toBeUndefined();
+      await expect(f.service.decide('u1', 'users', 'read')).resolves.toEqual({
+        allowed: true,
+        policyVersion: 2,
+      });
     });
 
-    it('503 when the version read fails', async () => {
+    it('readAccessContext rejects: 503 rbac_version', async () => {
       const f = await initialised();
       f.state.readAccessContext.mockRejectedValue(new Error('db down'));
 
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      await expectUnavailable(
+        f.service.decide('u1', 'users', 'read'),
+        'rbac_version',
+      );
       expect(f.state.loadRows).toHaveBeenCalledTimes(1);
     });
 
@@ -186,9 +224,10 @@ describe('PolicyService', () => {
       );
       f.state.readAccessContext.mockRejectedValue(pgError);
 
-      await expect(
-        f.service.authorize('u-secret', 'users', 'read'),
-      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      await expectUnavailable(
+        f.service.decide('u-secret', 'users', 'read'),
+        'rbac_version',
+      );
       expect(f.audit.accessContextFailed).toHaveBeenCalledWith({
         errorName: 'QueryFailedError',
         code: '22P02',
@@ -199,16 +238,17 @@ describe('PolicyService', () => {
       const f = await initialised();
       f.state.readAccessContext.mockRejectedValue('weird');
 
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      await expectUnavailable(
+        f.service.decide('u1', 'users', 'read'),
+        'rbac_version',
+      );
       expect(f.audit.accessContextFailed).toHaveBeenCalledWith({
         errorName: 'unknown',
         code: undefined,
       });
     });
 
-    it('503 when the reloaded rows fail integrity', async () => {
+    it('503 rbac_snapshot when the reloaded rows fail integrity', async () => {
       const f = await initialised(rows(1));
       f.state.readAccessContext.mockResolvedValue({
         version: 2,
@@ -218,9 +258,10 @@ describe('PolicyService', () => {
       broken.grantActions.push({ grantId: 'missing', action: 'read' });
       f.state.loadRows.mockResolvedValueOnce(broken);
 
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      await expectUnavailable(
+        f.service.decide('u1', 'users', 'read'),
+        'rbac_snapshot',
+      );
     });
 
     it('retries when the reloaded snapshot is newer than the read version', async () => {
@@ -231,14 +272,15 @@ describe('PolicyService', () => {
         .mockResolvedValueOnce({ version: 3, roleIds: [ROLE] });
       f.state.loadRows.mockResolvedValueOnce(rows(3, true));
 
-      await expect(
-        f.service.authorize('u1', 'users', 'list'),
-      ).resolves.toBeUndefined();
+      await expect(f.service.decide('u1', 'users', 'list')).resolves.toEqual({
+        allowed: true,
+        policyVersion: 3,
+      });
       expect(f.state.readAccessContext).toHaveBeenCalledTimes(2);
       expect(f.state.loadRows).toHaveBeenCalledTimes(2);
     });
 
-    it('503 after three mismatches', async () => {
+    it('version churn past max attempts is 503 rbac_snapshot', async () => {
       const f = await initialised(rows(1));
       let v = 1;
       f.state.readAccessContext.mockImplementation(() =>
@@ -247,13 +289,14 @@ describe('PolicyService', () => {
       // Every reload lands on a version no read ever returns.
       f.state.loadRows.mockResolvedValue(rows(100));
 
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      await expectUnavailable(
+        f.service.decide('u1', 'users', 'read'),
+        'rbac_snapshot',
+      );
       expect(f.state.readAccessContext).toHaveBeenCalledTimes(3);
     });
 
-    it('concurrent authorizations share one reload', async () => {
+    it('concurrent decisions share one reload', async () => {
       const f = await initialised(rows(1));
       f.state.readAccessContext.mockResolvedValue({
         version: 2,
@@ -264,19 +307,19 @@ describe('PolicyService', () => {
         new Promise<PolicyRows>((resolve) => (release = resolve)),
       );
 
-      const a = f.service.authorize('u1', 'users', 'read');
-      const b = f.service.authorize('u2', 'users', 'read');
+      const a = f.service.decide('u1', 'users', 'read');
+      const b = f.service.decide('u2', 'users', 'read');
       await new Promise((r) => setImmediate(r));
       release(rows(2));
 
       await expect(Promise.all([a, b])).resolves.toEqual([
-        undefined,
-        undefined,
+        { allowed: true, policyVersion: 2 },
+        { allowed: true, policyVersion: 2 },
       ]);
       expect(f.state.loadRows).toHaveBeenCalledTimes(2);
     });
 
-    it('logs reload success and failure', async () => {
+    it('logs reload success and failure, the failure by error name only', async () => {
       const f = await initialised(rows(1));
       expect(f.audit.policyReloaded).toHaveBeenCalledWith(1);
 
@@ -284,19 +327,31 @@ describe('PolicyService', () => {
         version: 2,
         roleIds: [ROLE],
       });
-      f.state.loadRows.mockRejectedValueOnce(new Error('connection refused'));
-      await expect(
-        f.service.authorize('u1', 'users', 'read'),
-      ).rejects.toBeInstanceOf(PolicyUnavailableError);
+      f.state.loadRows.mockRejectedValueOnce(
+        Object.assign(new Error('connection refused for u-secret'), {
+          name: 'QueryFailedError',
+        }),
+      );
+      await expectUnavailable(
+        f.service.decide('u1', 'users', 'read'),
+        'rbac_snapshot',
+      );
       expect(f.audit.policyReloadFailed).toHaveBeenCalledWith(
-        'connection refused',
+        'QueryFailedError',
       );
 
+      f.state.loadRows.mockRejectedValueOnce('weird');
+      await expectUnavailable(
+        f.service.decide('u1', 'users', 'read'),
+        'rbac_snapshot',
+      );
+      expect(f.audit.policyReloadFailed).toHaveBeenLastCalledWith('unknown');
+
       f.state.loadRows.mockResolvedValueOnce(rows(2));
-      await f.service.authorize('u1', 'users', 'read');
+      await f.service.decide('u1', 'users', 'read');
       expect(f.audit.policyReloaded).toHaveBeenLastCalledWith(2);
       expect(f.audit.policyReloaded).toHaveBeenCalledTimes(2);
-      expect(f.audit.policyReloadFailed).toHaveBeenCalledTimes(1);
+      expect(f.audit.policyReloadFailed).toHaveBeenCalledTimes(2);
     });
   });
 });

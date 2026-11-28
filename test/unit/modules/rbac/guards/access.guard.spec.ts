@@ -1,18 +1,17 @@
 import type { ExecutionContext } from '@nestjs/common';
-import { HttpException, Logger } from '@nestjs/common';
+import { HttpException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 
+import { AuthorizationUnavailableError } from '@/core/access/access.errors';
 import { Public } from '@/core/access/public.decorator';
+import { AcceptReceipt } from '@/core/access/receipt.decorator';
 import {
   CsrfRejectedError,
   InvalidSessionError,
 } from '@/modules/auth/auth.errors';
 import { RequirePermission } from '@/modules/rbac/decorators/require-permission.decorator';
 import { AccessGuard } from '@/modules/rbac/guards/access.guard';
-import {
-  AccessDeniedError,
-  PolicyUnavailableError,
-} from '@/modules/rbac/rbac.errors';
+import { PermissionDeniedError } from '@/modules/rbac/rbac.errors';
 
 @RequirePermission('docs', 'read')
 class DocsController {
@@ -41,10 +40,23 @@ class BareController {
   unmarked() {}
 }
 
+class ReceiptController {
+  @AcceptReceipt('X-Deletion-Receipt')
+  status() {}
+}
+
 type Handler = (...args: never[]) => unknown;
 
+interface FakeRequest {
+  id: string;
+  method: string;
+  headers: Record<string, string | undefined>;
+  userId?: string;
+  rbacOperation?: string;
+}
+
 function setup() {
-  const request: { userId?: string; rbacOperation?: string } = {};
+  const request: FakeRequest = { id: 'req-1', method: 'GET', headers: {} };
   const csrf = { canActivate: jest.fn().mockReturnValue(true) };
   const accessToken = {
     canActivate: jest.fn(() => {
@@ -52,8 +64,15 @@ function setup() {
       return Promise.resolve(true);
     }),
   };
-  const policy = { authorize: jest.fn().mockResolvedValue(undefined) };
-  const audit = { accessDenied: jest.fn() };
+  const policy = {
+    decide: jest.fn().mockResolvedValue({ allowed: true, policyVersion: 7 }),
+  };
+  const audit = {
+    sessionRejected: jest.fn(),
+    accessDenied: jest.fn(),
+    accessGranted: jest.fn(),
+    authorizationUnavailable: jest.fn(),
+  };
   const guard = new AccessGuard(
     new Reflector(),
     csrf as never,
@@ -81,15 +100,42 @@ async function failure(p: Promise<unknown>): Promise<HttpException> {
   throw new Error('expected rejection');
 }
 
-describe('AccessGuard', () => {
-  let errorSpy: jest.SpyInstance;
-  beforeEach(() => {
-    errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation();
-  });
-  afterEach(() => errorSpy.mockRestore());
+function expectNothingRan(f: ReturnType<typeof setup>): void {
+  expect(f.accessToken.canActivate).not.toHaveBeenCalled();
+  expect(f.csrf.canActivate).not.toHaveBeenCalled();
+  expect(f.policy.decide).not.toHaveBeenCalled();
+}
 
-  it('public route skips auth and RBAC', async () => {
+describe('AccessGuard', () => {
+  it('bad declaration is 503 route_configuration before any check', async () => {
+    for (const [cls, name] of [
+      [BareController, 'unmarked'],
+      [DocsController, 'conflicting'],
+    ] as const) {
+      const f = setup();
+
+      const e = await failure(
+        f.guard.canActivate(f.ctx(cls as new () => object, name as never)),
+      );
+
+      expect(e).toBeInstanceOf(AuthorizationUnavailableError);
+      expect((e as AuthorizationUnavailableError).dependency).toBe(
+        'route_configuration',
+      );
+      expect(e.getStatus()).toBe(503);
+      expect(f.request.rbacOperation).toBe(`${cls.name}.${name}`);
+      expect(f.audit.authorizationUnavailable).toHaveBeenCalledWith({
+        requestId: 'req-1',
+        operation: `${cls.name}.${name}`,
+        dependency: 'route_configuration',
+      });
+      expectNothingRan(f);
+    }
+  });
+
+  it('public skips everything, even with a garbage cookie', async () => {
     const f = setup();
+    f.request.headers.cookie = 'access_token=garbage; csrf_token=x';
 
     await expect(
       f.guard.canActivate(f.ctx(DocsController, 'open')),
@@ -98,36 +144,60 @@ describe('AccessGuard', () => {
       f.guard.canActivate(f.ctx(OpenController, 'anything')),
     ).resolves.toBe(true);
 
-    expect(f.csrf.canActivate).not.toHaveBeenCalled();
-    expect(f.accessToken.canActivate).not.toHaveBeenCalled();
-    expect(f.policy.authorize).not.toHaveBeenCalled();
+    expectNothingRan(f);
+    expect(f.request.userId).toBeUndefined();
   });
 
-  it('names the operation on the request before CSRF, for the admin filter', async () => {
+  it('receipt header present skips access and RBAC', async () => {
     const f = setup();
-    f.csrf.canActivate.mockImplementation(() => {
-      throw new CsrfRejectedError();
-    });
+    f.request.method = 'POST';
+    f.request.headers['x-deletion-receipt'] = ' r-123 ';
 
-    await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+    await expect(
+      f.guard.canActivate(f.ctx(ReceiptController, 'status')),
+    ).resolves.toBe(true);
 
-    expect(f.request.rbacOperation).toBe('DocsController.read');
+    expectNothingRan(f);
+    expect(f.request.userId).toBeUndefined();
+    expect(f.request.rbacOperation).toBe('ReceiptController.status');
+    expect(f.audit.accessGranted).not.toHaveBeenCalled();
   });
 
-  it('CSRF rejection stops before the access token', async () => {
+  it('blank receipt header takes the session chain', async () => {
     const f = setup();
-    f.csrf.canActivate.mockImplementation(() => {
-      throw new CsrfRejectedError();
-    });
+    f.request.headers['x-deletion-receipt'] = '   ';
+    f.accessToken.canActivate.mockRejectedValue(
+      new InvalidSessionError('missing'),
+    );
 
-    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+    const e = await failure(
+      f.guard.canActivate(f.ctx(ReceiptController, 'status')),
+    );
 
-    expect(e).toBeInstanceOf(CsrfRejectedError);
-    expect(f.accessToken.canActivate).not.toHaveBeenCalled();
-    expect(f.policy.authorize).not.toHaveBeenCalled();
+    expect(e).toBeInstanceOf(InvalidSessionError);
+    expect(f.accessToken.canActivate).toHaveBeenCalledTimes(1);
   });
 
-  it('401 from AccessTokenGuard stops before authorize', async () => {
+  it('receipt-only route without header is 403 permission_denied after access', async () => {
+    const f = setup();
+
+    const e = await failure(
+      f.guard.canActivate(f.ctx(ReceiptController, 'status')),
+    );
+
+    expect(e).toBeInstanceOf(PermissionDeniedError);
+    expect(f.accessToken.canActivate).toHaveBeenCalledTimes(1);
+    expect(f.csrf.canActivate).toHaveBeenCalledTimes(1);
+    expect(f.policy.decide).not.toHaveBeenCalled();
+    expect(f.audit.accessDenied).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'ReceiptController.status',
+      actorUserId: 'user-1',
+      category: 'permission_denied',
+    });
+  });
+
+  it('access failure stops before CSRF and RBAC', async () => {
     const f = setup();
     f.accessToken.canActivate.mockRejectedValue(
       new InvalidSessionError('expired'),
@@ -135,24 +205,102 @@ describe('AccessGuard', () => {
 
     const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
 
+    expect(e).toBeInstanceOf(InvalidSessionError);
     expect(e.getStatus()).toBe(401);
-    expect(f.policy.authorize).not.toHaveBeenCalled();
+    expect(f.csrf.canActivate).not.toHaveBeenCalled();
+    expect(f.policy.decide).not.toHaveBeenCalled();
+    expect(f.audit.sessionRejected).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.read',
+      category: 'expired',
+    });
     expect(f.audit.accessDenied).not.toHaveBeenCalled();
   });
 
-  it('missing RequirePermission denies and logs', async () => {
+  it('foreign origin without a session is 401, not 403', async () => {
     const f = setup();
+    f.request.method = 'POST';
+    f.request.headers.origin = 'https://evil.example';
+    f.csrf.canActivate.mockImplementation(() => {
+      throw new CsrfRejectedError();
+    });
+    f.accessToken.canActivate.mockRejectedValue(
+      new InvalidSessionError('missing'),
+    );
 
     const e = await failure(
-      f.guard.canActivate(f.ctx(BareController, 'unmarked')),
+      f.guard.canActivate(f.ctx(DocsController, 'write')),
     );
 
-    expect(e).toBeInstanceOf(AccessDeniedError);
-    expect(f.policy.authorize).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    expect(String((errorSpy.mock.calls as unknown[][])[0][0])).toContain(
-      'BareController.unmarked',
-    );
+    expect(e.getStatus()).toBe(401);
+    expect(f.csrf.canActivate).not.toHaveBeenCalled();
+  });
+
+  it('CSRF runs after access and before RBAC', async () => {
+    const f = setup();
+
+    await expect(
+      f.guard.canActivate(f.ctx(DocsController, 'write')),
+    ).resolves.toBe(true);
+
+    const [access] = f.accessToken.canActivate.mock.invocationCallOrder;
+    const [csrf] = f.csrf.canActivate.mock.invocationCallOrder;
+    const [decide] = f.policy.decide.mock.invocationCallOrder;
+    expect(access).toBeLessThan(csrf);
+    expect(csrf).toBeLessThan(decide);
+  });
+
+  it('CSRF rejection is audited as csrf_rejected and stops before RBAC', async () => {
+    const f = setup();
+    const rejected = new CsrfRejectedError();
+    f.csrf.canActivate.mockImplementation(() => {
+      throw rejected;
+    });
+
+    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+
+    expect(e).toBe(rejected);
+    expect(f.policy.decide).not.toHaveBeenCalled();
+    expect(f.audit.accessDenied).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.read',
+      actorUserId: 'user-1',
+      category: 'csrf_rejected',
+    });
+  });
+
+  it('users 503 passes through with dependency users', async () => {
+    const f = setup();
+    const unavailable = new AuthorizationUnavailableError('users');
+    f.accessToken.canActivate.mockRejectedValue(unavailable);
+
+    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+
+    expect(e).toBe(unavailable);
+    expect(f.csrf.canActivate).not.toHaveBeenCalled();
+    expect(f.policy.decide).not.toHaveBeenCalled();
+    expect(f.audit.authorizationUnavailable).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.read',
+      dependency: 'users',
+    });
+  });
+
+  it('no user id after access is 503 users', async () => {
+    const f = setup();
+    f.accessToken.canActivate.mockResolvedValue(true);
+
+    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+
+    expect(e).toBeInstanceOf(AuthorizationUnavailableError);
+    expect((e as AuthorizationUnavailableError).dependency).toBe('users');
+    expect(f.csrf.canActivate).not.toHaveBeenCalled();
+    expect(f.policy.decide).not.toHaveBeenCalled();
+    expect(f.audit.authorizationUnavailable).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.read',
+      dependency: 'users',
+    });
   });
 
   it('class metadata applies to a handler without its own', async () => {
@@ -162,7 +310,7 @@ describe('AccessGuard', () => {
       f.guard.canActivate(f.ctx(DocsController, 'read')),
     ).resolves.toBe(true);
 
-    expect(f.policy.authorize).toHaveBeenCalledWith('user-1', 'docs', 'read');
+    expect(f.policy.decide).toHaveBeenCalledWith('user-1', 'docs', 'read');
   });
 
   it('handler metadata overrides class metadata', async () => {
@@ -172,120 +320,110 @@ describe('AccessGuard', () => {
       f.guard.canActivate(f.ctx(DocsController, 'write')),
     ).resolves.toBe(true);
 
-    expect(f.policy.authorize).toHaveBeenCalledTimes(1);
-    expect(f.policy.authorize).toHaveBeenCalledWith('user-1', 'docs', 'write');
+    expect(f.policy.decide).toHaveBeenCalledTimes(1);
+    expect(f.policy.decide).toHaveBeenCalledWith('user-1', 'docs', 'write');
   });
 
-  it('denial is audited with the operation name', async () => {
+  it('class @Public does not open a handler with its own @RequirePermission', async () => {
     const f = setup();
-    const denied = new AccessDeniedError();
-    f.policy.authorize.mockRejectedValue(denied);
+    f.policy.decide.mockResolvedValue({ allowed: false, policyVersion: 7 });
+
+    const e = await failure(
+      f.guard.canActivate(f.ctx(OpenController, 'guarded')),
+    );
+
+    expect(e).toBeInstanceOf(PermissionDeniedError);
+    expect(f.accessToken.canActivate).toHaveBeenCalledTimes(1);
+    expect(f.csrf.canActivate).toHaveBeenCalledTimes(1);
+    expect(f.policy.decide).toHaveBeenCalledWith('user-1', 'docs', 'read');
+  });
+
+  it('denied logs permission, action, policyVersion and requestId', async () => {
+    const f = setup();
+    f.policy.decide.mockResolvedValue({ allowed: false, policyVersion: 9 });
 
     const e = await failure(
       f.guard.canActivate(f.ctx(DocsController, 'write')),
     );
 
-    expect(e).toBe(denied);
+    expect(e).toBeInstanceOf(PermissionDeniedError);
+    expect(e.getResponse()).toEqual({
+      statusCode: 403,
+      code: 'permission_denied',
+      message: 'Forbidden',
+    });
     expect(f.audit.accessDenied).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.write',
+      actorUserId: 'user-1',
+      category: 'permission_denied',
+      permission: 'docs',
+      action: 'write',
+      policyVersion: 9,
+    });
+    expect(f.audit.accessGranted).not.toHaveBeenCalled();
+  });
+
+  it('granted POST logs access.granted; granted GET does not', async () => {
+    const post = setup();
+    post.request.method = 'POST';
+
+    await expect(
+      post.guard.canActivate(post.ctx(DocsController, 'write')),
+    ).resolves.toBe(true);
+
+    expect(post.audit.accessGranted).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.write',
       actorUserId: 'user-1',
       permission: 'docs',
       action: 'write',
-      operation: 'DocsController.write',
+      policyVersion: 7,
     });
+
+    for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+      const safe = setup();
+      safe.request.method = method;
+
+      await expect(
+        safe.guard.canActivate(safe.ctx(DocsController, 'write')),
+      ).resolves.toBe(true);
+
+      expect(safe.audit.accessGranted).not.toHaveBeenCalled();
+    }
   });
 
-  it('503 from authorize passes through without a denial audit', async () => {
+  it('503 from decide passes through with its dependency', async () => {
     const f = setup();
-    const unavailable = new PolicyUnavailableError();
-    f.policy.authorize.mockRejectedValue(unavailable);
+    const unavailable = new AuthorizationUnavailableError('rbac_version');
+    f.policy.decide.mockRejectedValue(unavailable);
 
     const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
 
     expect(e).toBe(unavailable);
-    expect(f.audit.accessDenied).not.toHaveBeenCalled();
-  });
-
-  it('an unexpected error from authorize is 503, never allow', async () => {
-    const f = setup();
-    f.policy.authorize.mockRejectedValue(new Error('boom'));
-
-    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
-
-    expect(e).toBeInstanceOf(PolicyUnavailableError);
-    expect(f.audit.accessDenied).not.toHaveBeenCalled();
-  });
-
-  it('no user id after authentication denies without authorize', async () => {
-    const f = setup();
-    f.accessToken.canActivate.mockResolvedValue(true);
-
-    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
-
-    expect(e).toBeInstanceOf(AccessDeniedError);
-    expect(f.policy.authorize).not.toHaveBeenCalled();
-  });
-
-  it('class @Public does not open a handler with its own @RequirePermission', async () => {
-    const f = setup();
-
-    await expect(
-      f.guard.canActivate(f.ctx(OpenController, 'guarded')),
-    ).resolves.toBe(true);
-
-    expect(f.csrf.canActivate).toHaveBeenCalledTimes(1);
-    expect(f.accessToken.canActivate).toHaveBeenCalledTimes(1);
-    expect(f.policy.authorize).toHaveBeenCalledWith('user-1', 'docs', 'read');
-  });
-
-  it('class @Public + handler @RequirePermission still denies without the permission', async () => {
-    const f = setup();
-    f.policy.authorize.mockRejectedValue(new AccessDeniedError());
-
-    const e = await failure(
-      f.guard.canActivate(f.ctx(OpenController, 'guarded')),
-    );
-
-    expect(e).toBeInstanceOf(AccessDeniedError);
-  });
-
-  it('handler with both @Public and @RequirePermission is denied and logged', async () => {
-    const f = setup();
-
-    const e = await failure(
-      f.guard.canActivate(f.ctx(DocsController, 'conflicting')),
-    );
-
-    expect(e).toBeInstanceOf(AccessDeniedError);
-    expect(f.csrf.canActivate).not.toHaveBeenCalled();
-    expect(f.accessToken.canActivate).not.toHaveBeenCalled();
-    expect(f.policy.authorize).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    const line = String((errorSpy.mock.calls as unknown[][])[0][0]);
-    expect(line).toContain('rbac.public_conflict');
-    expect(line).toContain('DocsController.conflicting');
-  });
-
-  it('a false return from CsrfGuard denies', async () => {
-    const f = setup();
-    f.csrf.canActivate.mockReturnValue(false);
-
-    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
-
-    expect(e).toBeInstanceOf(AccessDeniedError);
-    expect(f.accessToken.canActivate).not.toHaveBeenCalled();
-    expect(f.policy.authorize).not.toHaveBeenCalled();
-  });
-
-  it('a false return from AccessTokenGuard denies', async () => {
-    const f = setup();
-    f.accessToken.canActivate.mockImplementation(() => {
-      f.request.userId = 'user-1';
-      return Promise.resolve(false);
+    expect(f.audit.authorizationUnavailable).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.read',
+      dependency: 'rbac_version',
     });
+    expect(f.audit.accessDenied).not.toHaveBeenCalled();
+  });
+
+  it('unexpected decide error is 503 rbac_snapshot', async () => {
+    const f = setup();
+    f.policy.decide.mockRejectedValue(new Error('boom'));
 
     const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
 
-    expect(e).toBeInstanceOf(AccessDeniedError);
-    expect(f.policy.authorize).not.toHaveBeenCalled();
+    expect(e).toBeInstanceOf(AuthorizationUnavailableError);
+    expect((e as AuthorizationUnavailableError).dependency).toBe(
+      'rbac_snapshot',
+    );
+    expect(f.audit.authorizationUnavailable).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.read',
+      dependency: 'rbac_snapshot',
+    });
+    expect(f.audit.accessDenied).not.toHaveBeenCalled();
   });
 });
