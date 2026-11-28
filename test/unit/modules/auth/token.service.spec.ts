@@ -180,6 +180,73 @@ describe('TokenService', () => {
     );
   });
 
+  describe('reasons', () => {
+    const reasonOf = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (e) {
+        return (e as InvalidSessionError).reason;
+      }
+      throw new Error('expected throw');
+    };
+    const noneToken = `${b64({ alg: 'none', typ: 'JWT' })}.${b64({
+      sub: 'u1',
+      iss: ISS,
+      aud: AUD,
+      token_use: 'access',
+      iat: nowSec,
+      exp: nowSec + 900,
+    })}.`;
+    const raw = (payload: object, secret = ACCESS) =>
+      jwt.sign({ token_use: 'access', ...payload }, secret, {
+        algorithm: 'HS256',
+        issuer: ISS,
+        audience: AUD,
+        expiresIn: 900,
+      });
+    const now = Math.floor(Date.now() / 1000);
+
+    it.each([
+      ['undefined', undefined, 'missing'],
+      ['empty', '', 'missing'],
+      ['garbage', 'abc', 'malformed'],
+      [
+        'refresh secret',
+        sign({ token_use: 'access' }, { expiresIn: 900 }, REFRESH),
+        'signature',
+      ],
+      ['alg none', noneToken, 'signature'],
+      [
+        'expired',
+        sign({ token_use: 'access', iat: now - 2000, exp: now - 1000 }),
+        'expired',
+      ],
+      [
+        'wrong aud',
+        sign({ token_use: 'access' }, { audience: 'x', expiresIn: 900 }),
+        'claims',
+      ],
+      [
+        'wrong iss',
+        sign({ token_use: 'access' }, { issuer: 'x', expiresIn: 900 }),
+        'claims',
+      ],
+      [
+        'future iat',
+        sign({ token_use: 'access', iat: now + 1000, exp: now + 2000 }),
+        'claims',
+      ],
+      ['empty sub', raw({ sub: '' }), 'claims'],
+      [
+        'token_use refresh',
+        sign({ token_use: 'refresh' }, { expiresIn: 900 }),
+        'token_use',
+      ],
+    ])('%s', (_name, token, reason) => {
+      expect(reasonOf(() => service.verify('access', token))).toBe(reason);
+    });
+  });
+
   it('rejects undefined and garbage', () => {
     expect(() => service.verify('access', undefined)).toThrow(
       InvalidSessionError,

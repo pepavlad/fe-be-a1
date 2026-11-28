@@ -1,6 +1,7 @@
 import type { ExecutionContext } from '@nestjs/common';
 import { HttpException, Logger } from '@nestjs/common';
 
+import { AuthorizationUnavailableError } from '@/core/access/access.errors';
 import { InvalidSessionError } from '@/modules/auth/auth.errors';
 import { AccessTokenGuard } from '@/modules/auth/guards/access-token.guard';
 
@@ -44,20 +45,29 @@ describe('AccessTokenGuard', () => {
 
   it('propagates InvalidSessionError as 401', async () => {
     const { guard, ctx } = setup(
-      jest.fn().mockRejectedValue(new InvalidSessionError()),
+      jest.fn().mockRejectedValue(new InvalidSessionError('expired')),
     );
     const e = await failure(guard.canActivate(ctx));
     expect(e.getStatus()).toBe(401);
     expect(logSpy).not.toHaveBeenCalled();
   });
 
-  it('maps a non-HTTP error to 503 service_unavailable', async () => {
+  it('maps a non-HTTP error to 503 authorization_unavailable without logging the message', async () => {
     const { guard, ctx } = setup(
-      jest.fn().mockRejectedValue(new Error('db down')),
+      jest.fn().mockRejectedValue(new TypeError('db down secret')),
     );
     const e = await failure(guard.canActivate(ctx));
+    expect(e).toBeInstanceOf(AuthorizationUnavailableError);
+    expect((e as AuthorizationUnavailableError).dependency).toBe('users');
     expect(e.getStatus()).toBe(503);
-    expect(e.getResponse()).toMatchObject({ code: 'service_unavailable' });
-    expect(logSpy).toHaveBeenCalledWith('db down');
+    expect(e.getResponse()).toMatchObject({
+      code: 'authorization_unavailable',
+    });
+    const [[line]] = logSpy.mock.calls as [[string]];
+    expect(JSON.parse(line)).toEqual({
+      event: 'auth.access_lookup_failed',
+      errorName: 'TypeError',
+    });
+    expect(line).not.toContain('db down');
   });
 });

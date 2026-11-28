@@ -1,6 +1,6 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 
-import type { ChallengeFailureBody } from './auth.types';
+import type { ChallengeFailureBody, SessionRejectReason } from './auth.types';
 
 export const AuthErrorCode = {
   InvalidCredentials: 'invalid_credentials',
@@ -35,9 +35,9 @@ export class InvalidCredentialsError extends HttpException {
   }
 }
 
-/** One body for every access/refresh failure; never reveals which check failed. */
+/** One body for every access/refresh failure; never reveals which check failed (the reason is for logs only). */
 export class InvalidSessionError extends HttpException {
-  constructor() {
+  constructor(readonly reason: SessionRejectReason) {
     super(
       body(
         HttpStatus.UNAUTHORIZED,

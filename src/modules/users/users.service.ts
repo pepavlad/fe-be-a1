@@ -56,6 +56,17 @@ export class UsersService {
     return user ? toRecord(user) : null;
   }
 
+  /** Only id and status: all the access check needs. */
+  async findStatusById(
+    id: string,
+  ): Promise<{ id: string; status: UserStatus } | null> {
+    const user = await this.users.findOne({
+      where: { id },
+      select: { id: true, status: true },
+    });
+    return user ? { id: user.id, status: user.status } : null;
+  }
+
   /**
    * Record when the password matches, in any status (the status decision
    * belongs to the caller); `null` otherwise. An unknown email or a password

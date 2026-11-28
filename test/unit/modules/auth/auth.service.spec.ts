@@ -13,7 +13,7 @@ const BODY = { confirmationRequired: true, attemptId: 'id' };
 function setup(confirmationEnabled = false) {
   const users = {
     verifyCredentials: jest.fn(),
-    findById: jest.fn(),
+    findStatusById: jest.fn(),
   };
   const tokens = {
     issuePair: jest.fn().mockReturnValue(PAIR),
@@ -102,22 +102,22 @@ describe.each([
 ] as const)('AuthService.%s', (method, kind) => {
   it('accepts an active user', async () => {
     const s = setup();
-    s.users.findById.mockResolvedValue(user(UserStatus.Active));
+    s.users.findStatusById.mockResolvedValue(user(UserStatus.Active));
     const result = await s.service[method]('tok');
     expect(s.tokens.verify).toHaveBeenCalledWith(kind, 'tok');
-    expect(s.users.findById).toHaveBeenCalledWith('user-1');
+    expect(s.users.findStatusById).toHaveBeenCalledWith('user-1');
     expect(result).toEqual(method === 'refresh' ? PAIR : 'user-1');
   });
 
   it('gives one identical body for bad signature, blocked and missing user', async () => {
     const s = setup();
     s.tokens.verify.mockImplementationOnce(() => {
-      throw new InvalidSessionError();
+      throw new InvalidSessionError('malformed');
     });
     const bad = await failure(s.service[method]('tok'));
-    s.users.findById.mockResolvedValueOnce(user(UserStatus.Blocked));
+    s.users.findStatusById.mockResolvedValueOnce(user(UserStatus.Blocked));
     const blocked = await failure(s.service[method]('tok'));
-    s.users.findById.mockResolvedValueOnce(null);
+    s.users.findStatusById.mockResolvedValueOnce(null);
     const gone = await failure(s.service[method]('tok'));
     for (const e of [bad, blocked, gone]) {
       expect(e).toBeInstanceOf(InvalidSessionError);
@@ -127,12 +127,14 @@ describe.each([
     expect((gone as InvalidSessionError).getResponse()).toEqual(expected);
     expect(blocked).not.toBe(gone);
     expect(s.tokens.issuePair).not.toHaveBeenCalled();
+    expect((blocked as InvalidSessionError).reason).toBe('user_inactive');
+    expect((gone as InvalidSessionError).reason).toBe('user_inactive');
   });
 
   it('lets a DB error propagate unchanged', async () => {
     const s = setup();
     const err = new Error('ECONNREFUSED');
-    s.users.findById.mockRejectedValue(err);
+    s.users.findStatusById.mockRejectedValue(err);
     await expect(s.service[method]('tok')).rejects.toBe(err);
   });
 });

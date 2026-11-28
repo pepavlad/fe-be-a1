@@ -135,6 +135,29 @@ describe('UsersService', () => {
       expect(record?.status).toBe('pending');
     });
 
+    it('findStatusById selects only id and status', async () => {
+      const { repo, service } = createService();
+      repo.findOne.mockResolvedValue({
+        id: 'user-1',
+        status: UserStatus.Blocked,
+      });
+
+      await expect(service.findStatusById('user-1')).resolves.toEqual({
+        id: 'user-1',
+        status: 'blocked',
+      });
+      expect(repo.findOne).toHaveBeenCalledWith({
+        where: { id: 'user-1' },
+        select: { id: true, status: true },
+      });
+    });
+
+    it('findStatusById returns null when nothing matches', async () => {
+      const { repo, service } = createService();
+      repo.findOne.mockResolvedValue(null);
+      await expect(service.findStatusById('x')).resolves.toBeNull();
+    });
+
     it.each([['findByEmail'], ['findById']] as const)(
       '%s returns null when nothing matches',
       async (method) => {

@@ -4,6 +4,16 @@ import type {
   RESEND_AFTER_SECONDS,
 } from './auth.constants';
 
+/** Internal reason for a 401; goes to the audit log, never into the response. */
+export type SessionRejectReason =
+  | 'missing'
+  | 'malformed'
+  | 'signature'
+  | 'expired'
+  | 'claims'
+  | 'token_use'
+  | 'user_inactive';
+
 export interface TokenPair {
   accessToken: string;
   refreshToken: string;

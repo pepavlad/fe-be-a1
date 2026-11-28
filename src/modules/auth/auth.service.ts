@@ -48,9 +48,9 @@ export class AuthService {
     token: string | undefined,
   ): Promise<string> {
     const sub = this.tokens.verify(kind, token);
-    const user = await this.users.findById(sub);
+    const user = await this.users.findStatusById(sub);
     if (!user || user.status !== UserStatus.Active) {
-      throw new InvalidSessionError();
+      throw new InvalidSessionError('user_inactive');
     }
     return user.id;
   }

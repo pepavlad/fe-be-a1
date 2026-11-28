@@ -22,7 +22,12 @@ describe('auth errors', () => {
       401,
       'invalid_credentials',
     ],
-    ['InvalidSession', new InvalidSessionError(), 401, 'invalid_session'],
+    [
+      'InvalidSession',
+      new InvalidSessionError('expired'),
+      401,
+      'invalid_session',
+    ],
     [
       'InvalidConfirmation',
       new InvalidConfirmationError(),
@@ -54,6 +59,15 @@ describe('auth errors', () => {
     expect(typeof (err.getResponse() as { message: unknown }).message).toBe(
       'string',
     );
+  });
+
+  it('InvalidSessionError keeps the reason out of the body', () => {
+    expect(new InvalidSessionError('expired').getResponse()).toEqual({
+      statusCode: 401,
+      code: 'invalid_session',
+      message: 'Invalid session',
+    });
+    expect(new InvalidSessionError('expired').reason).toBe('expired');
   });
 
   it('ResendTooSoonError carries retryAfterSeconds', () => {

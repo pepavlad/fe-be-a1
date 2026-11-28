@@ -129,7 +129,9 @@ describe('AccessGuard', () => {
 
   it('401 from AccessTokenGuard stops before authorize', async () => {
     const f = setup();
-    f.accessToken.canActivate.mockRejectedValue(new InvalidSessionError());
+    f.accessToken.canActivate.mockRejectedValue(
+      new InvalidSessionError('expired'),
+    );
 
     const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
 
