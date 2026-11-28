@@ -176,6 +176,11 @@ describe('AccessGuard', () => {
 
     expect(e).toBeInstanceOf(InvalidSessionError);
     expect(f.accessToken.canActivate).toHaveBeenCalledTimes(1);
+    expect(f.audit.sessionRejected).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'ReceiptController.status',
+      category: 'missing',
+    });
   });
 
   it('receipt-only route without header is 403 permission_denied after access', async () => {

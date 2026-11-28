@@ -21,4 +21,11 @@ describe('AcceptReceipt', () => {
       `AcceptReceipt: invalid header name "${name}"`,
     );
   });
+
+  it('is handler-only: a class target does not type-check', () => {
+    // @ts-expect-error AcceptReceipt is a MethodDecorator
+    @AcceptReceipt('x-receipt')
+    class Probe {}
+    expect(Probe).toBeDefined();
+  });
 });

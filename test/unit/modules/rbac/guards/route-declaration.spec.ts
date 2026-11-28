@@ -1,6 +1,10 @@
+import { SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 
-import { AcceptReceipt } from '@/core/access/receipt.decorator';
+import {
+  AcceptReceipt,
+  RECEIPT_HEADER_KEY,
+} from '@/core/access/receipt.decorator';
 import { Public } from '@/core/access/public.decorator';
 import { RequirePermission } from '@/modules/rbac/decorators/require-permission.decorator';
 import { resolveDeclaration } from '@/modules/rbac/guards/route-declaration';
@@ -44,6 +48,20 @@ class Plain {
   @AcceptReceipt('x-receipt')
   @RequirePermission('docs', 'read')
   both() {}
+  bare() {}
+}
+
+/** `AcceptReceipt` cannot target a class; raw metadata simulates one. */
+@SetMetadata(RECEIPT_HEADER_KEY, 'x-receipt')
+class ClassReceipt {
+  bare() {}
+  @RequirePermission('docs', 'read')
+  withPair() {}
+}
+
+@Public()
+@SetMetadata(RECEIPT_HEADER_KEY, 'x-receipt')
+class ClassPublicReceipt {
   bare() {}
 }
 
@@ -116,5 +134,18 @@ describe('resolveDeclaration', () => {
       kind: 'invalid',
       reason: 'missing',
     });
+  });
+
+  it('a class receipt never opens its handlers', () => {
+    expect(resolve(ClassReceipt, 'bare')).toEqual({
+      kind: 'invalid',
+      reason: 'missing',
+    });
+    expect(resolve(ClassReceipt, 'withPair')).toEqual({
+      kind: 'protected',
+      required: pair,
+      receiptHeader: null,
+    });
+    expect(resolve(ClassPublicReceipt, 'bare')).toEqual({ kind: 'public' });
   });
 });
