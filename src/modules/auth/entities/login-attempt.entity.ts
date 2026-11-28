@@ -15,6 +15,8 @@ import { ConsumedReason, LoginMethod } from '../auth.constants';
   unique: true,
   where: '"consumed_reason" IS NULL',
 })
+/** Serves the latest-attempt lookup (`user_id = ? ORDER BY last_sent_at DESC`), scanned backward. */
+@Index('IDX_login_attempts_user_last_sent', ['userId', 'lastSentAt'])
 export class LoginAttempt {
   /** Generated in code, so the OTP hash can bind to the id before insert. */
   @PrimaryColumn('uuid', { primaryKeyConstraintName: 'PK_login_attempts' })
