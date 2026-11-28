@@ -5,7 +5,6 @@ import { ConfigService } from '@/core/config/config.service';
 import { PolicyStateService } from '@/modules/rbac/policy-state.service';
 import { PolicyService } from '@/modules/rbac/policy.service';
 import { RbacBootstrapService } from '@/modules/rbac/rbac-bootstrap.service';
-import { AccessDeniedError } from '@/modules/rbac/rbac.errors';
 import { UsersService } from '@/modules/users/users.service';
 import { UserStatus } from '@/modules/users/users.types';
 
@@ -265,21 +264,21 @@ describe('RBAC bootstrap (e2e)', () => {
     const policy = app.get(PolicyService);
 
     for (const action of ['read', 'update', 'delete']) {
-      await expect(
-        policy.authorize(member.userId, 'users', action),
-      ).resolves.toBeUndefined();
+      expect(
+        (await policy.decide(member.userId, 'users', action)).allowed,
+      ).toBe(true);
     }
     for (const action of ['read_any', 'list']) {
-      await expect(
-        policy.authorize(member.userId, 'users', action),
-      ).rejects.toBeInstanceOf(AccessDeniedError);
+      expect(
+        (await policy.decide(member.userId, 'users', action)).allowed,
+      ).toBe(false);
     }
-    await expect(
-      policy.authorize(admin.userId, 'users', 'list'),
-    ).resolves.toBeUndefined();
-    await expect(
-      policy.authorize(admin.userId, 'rbac', 'manage'),
-    ).resolves.toBeUndefined();
+    expect((await policy.decide(admin.userId, 'users', 'list')).allowed).toBe(
+      true,
+    );
+    expect((await policy.decide(admin.userId, 'rbac', 'manage')).allowed).toBe(
+      true,
+    );
   });
 });
 
@@ -287,6 +286,7 @@ describe('RBAC access guard (e2e)', () => {
   let app: NestFastifyApplication;
   let dataSource: DataSource;
   let logs: string[];
+  let startupLogs: string[];
   let admin: { userId: string; cookie: string };
 
   const read = (id: string, cookie?: string) =>
@@ -317,6 +317,8 @@ describe('RBAC access guard (e2e)', () => {
   }
 
   beforeAll(async () => {
+    startupLogs = [];
+    captureLogs(startupLogs);
     ({ app, dataSource } = await createE2eApp({
       mailer: { send: () => Promise.resolve() },
       extraImports: [ProbeModule],
@@ -346,7 +348,7 @@ describe('RBAC access guard (e2e)', () => {
     expect(probeCalls.count).toBe(0);
   });
 
-  it("user without a docs grant → 403 { code: 'forbidden' }, handler not called", async () => {
+  it("user without a docs grant → 403 { code: 'permission_denied' }, handler not called", async () => {
     const { cookie } = await createSession(app, 'nogrant@example.com');
 
     const res = await read('known', cookie);
@@ -354,14 +356,14 @@ describe('RBAC access guard (e2e)', () => {
     expect(res.statusCode).toBe(403);
     expect(res.json()).toEqual({
       statusCode: 403,
-      code: 'forbidden',
+      code: 'permission_denied',
       message: 'Forbidden',
     });
     expect(probeCalls.count).toBe(0);
     expect(
       logs.some(
         (l) =>
-          l.includes('"event":"rbac.access_denied"') &&
+          l.includes('"event":"access.denied"') &&
           l.includes('"operation":"ProbeController.read"'),
       ),
     ).toBe(true);
@@ -395,7 +397,7 @@ describe('RBAC access guard (e2e)', () => {
 
     const denied = await read('missing', cookie);
     expect(denied.statusCode).toBe(403);
-    expect(denied.json()).toMatchObject({ code: 'forbidden' });
+    expect(denied.json()).toMatchObject({ code: 'permission_denied' });
 
     await insertRole(dataSource, 'reader');
     await insertGrant(dataSource, {
@@ -422,16 +424,35 @@ describe('RBAC access guard (e2e)', () => {
     expect((await read('known', cookie)).statusCode).toBe(200);
   });
 
-  it('unmarked route is forbidden', async () => {
+  it('unmarked route is 503 authorization_unavailable, handler not called', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/probe/unmarked',
       headers: { cookie: admin.cookie },
     });
 
-    expect(res.statusCode).toBe(403);
-    expect(res.json()).toMatchObject({ code: 'forbidden' });
-    expect(logs.some((l) => l.includes('ProbeController.unmarked'))).toBe(true);
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toEqual({
+      statusCode: 503,
+      code: 'authorization_unavailable',
+      message: 'Authorization temporarily unavailable',
+    });
+    expect(
+      logs.some(
+        (l) =>
+          l.includes('"event":"access.unavailable"') &&
+          l.includes('"dependency":"route_configuration"') &&
+          l.includes('ProbeController.unmarked'),
+      ),
+    ).toBe(true);
+    expect(
+      startupLogs.some(
+        (l) =>
+          l.includes('"event":"access.route_invalid"') &&
+          l.includes('"operation":"ProbeController.unmarked"') &&
+          l.includes('"reason":"missing"'),
+      ),
+    ).toBe(true);
   });
 
   it('public routes still work', async () => {
@@ -467,7 +488,7 @@ describe('RBAC access guard (e2e)', () => {
 
     const failed = await read('known', cookie);
     expect(failed.statusCode).toBe(503);
-    expect(failed.json()).toMatchObject({ code: 'policy_unavailable' });
+    expect(failed.json()).toMatchObject({ code: 'authorization_unavailable' });
     expect(probeCalls.count).toBe(0);
 
     expect((await read('known', cookie)).statusCode).toBe(200);
@@ -664,7 +685,7 @@ describe('RBAC roles API (e2e)', () => {
 
     const bad = await send('PUT', `${BASE}/not-a-uuid`, plain.cookie, {});
     expect(bad.statusCode).toBe(403);
-    expect(bad.json()).toMatchObject({ code: 'forbidden' });
+    expect(bad.json()).toMatchObject({ code: 'permission_denied' });
     const unknown = await send('PUT', `${BASE}/${UNKNOWN}`, plain.cookie, {});
     expect(unknown.statusCode).toBe(403);
 
@@ -913,12 +934,12 @@ describe('RBAC permissions API (e2e)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json<PermissionBody>().actions).toContain('export');
 
-    await expect(
-      policy.authorize(admin.userId, 'users', 'export'),
-    ).resolves.not.toThrow();
-    await expect(
-      policy.authorize(plain.userId, 'users', 'export'),
-    ).rejects.toBeInstanceOf(AccessDeniedError);
+    expect((await policy.decide(admin.userId, 'users', 'export')).allowed).toBe(
+      true,
+    );
+    expect((await policy.decide(plain.userId, 'users', 'export')).allowed).toBe(
+      false,
+    );
   });
 
   it('removing users.read (used by the explicit user grant) → 409 action_in_use; data and version unchanged', async () => {
@@ -1196,9 +1217,9 @@ describe('RBAC grants API (e2e)', () => {
         actions: ['read'],
       })
     ).json<GrantBody>();
-    await expect(
-      policy.authorize(member.userId, 'reports', 'export'),
-    ).rejects.toBeInstanceOf(AccessDeniedError);
+    expect(
+      (await policy.decide(member.userId, 'reports', 'export')).allowed,
+    ).toBe(false);
 
     const v = await version(dataSource);
     const res = await send('PUT', `${BASE}/${created.id}`, admin.cookie, {
@@ -1212,9 +1233,9 @@ describe('RBAC grants API (e2e)', () => {
       actions: [],
     });
     expect(await version(dataSource)).toBe(v + 1);
-    await expect(
-      policy.authorize(member.userId, 'reports', 'export'),
-    ).resolves.not.toThrow();
+    expect(
+      (await policy.decide(member.userId, 'reports', 'export')).allowed,
+    ).toBe(true);
 
     // and back to explicit
     const back = await send('PUT', `${BASE}/${created.id}`, admin.cookie, {
@@ -1609,7 +1630,7 @@ describe('RBAC user roles (e2e)', () => {
 
     const denied = await probe(user.cookie);
     expect(denied.statusCode).toBe(403);
-    expect(denied.json()).toMatchObject({ code: 'forbidden' });
+    expect(denied.json()).toMatchObject({ code: 'permission_denied' });
   });
 
   it('PUT replaces the set, accepts upper-case ids and returns them sorted', async () => {

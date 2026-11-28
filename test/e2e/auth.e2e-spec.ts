@@ -722,7 +722,7 @@ describe('Auth (e2e, real Postgres)', () => {
       await createUser();
       const { refresh: token } = await loginTokens();
       jest
-        .spyOn(app.get(UsersService), 'findById')
+        .spyOn(app.get(UsersService), 'findStatusById')
         .mockRejectedValueOnce(new Error('db down'));
 
       const res = await refresh(withCookies({ refresh_token: token }));
@@ -940,14 +940,26 @@ describe('Auth (e2e, real Postgres)', () => {
       await createUser();
       const { access } = await loginTokens();
       jest
-        .spyOn(app.get(UsersService), 'findById')
+        .spyOn(app.get(UsersService), 'findStatusById')
         .mockRejectedValueOnce(new Error('db down'));
 
       const res = await whoAmI({ access_token: access });
 
       expect(res.statusCode).toBe(503);
-      expect(res.json()).toMatchObject({ code: 'service_unavailable' });
-      expect(logLines).toContain('db down');
+      expect(res.json()).toMatchObject({ code: 'authorization_unavailable' });
+      expect(logLines).toContain(
+        '{"event":"auth.access_lookup_failed","errorName":"Error"}',
+      );
+      expect(logLines).not.toContain('db down');
+    });
+  });
+
+  describe('readiness', () => {
+    it('GET /health/ready is 200 when every route is declared', async () => {
+      const res = await app.inject({ method: 'GET', url: '/health/ready' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ status: 'ok' });
     });
   });
 
