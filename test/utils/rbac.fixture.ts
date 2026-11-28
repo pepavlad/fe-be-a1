@@ -1,15 +1,22 @@
 /** DB-level helpers for the RBAC e2e suites. Every mutation bumps the policy version. */
 import {
+  Body,
   Controller,
   Get,
   Module,
   NotFoundException,
   Param,
   Post,
+  Req,
 } from '@nestjs/common';
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { IsNotEmpty, IsString } from 'class-validator';
+import type { FastifyRequest } from 'fastify';
 import { DataSource } from 'typeorm';
 
+import { assertOwner } from '@/core/access/ownership';
+import { AcceptReceipt } from '@/core/access/receipt.decorator';
+import { CurrentUserId } from '@/modules/auth/decorators/current-user-id.decorator';
 import { RequirePermission } from '@/modules/rbac/decorators/require-permission.decorator';
 import { RbacBootstrapService } from '@/modules/rbac/rbac-bootstrap.service';
 
@@ -142,8 +149,18 @@ export async function bootstrapWithAdmin(
   return session;
 }
 
-/** How many times the probe's `GET docs/:id` handler actually ran. */
+/** How many times a probe handler actually ran (`docs/:id`, and every `notes` / `receipt` route). */
 export const probeCalls = { count: 0 };
+
+/** The probe's notes: note id → owner user id. Suites fill it per test. */
+export const probeNotes = new Map<string, string>();
+
+/** Body of the probe's `POST notes`. */
+export class ProbeNoteDto {
+  @IsString()
+  @IsNotEmpty()
+  title!: string;
+}
 
 /** Stands in for a feature module's routes, protected only by the global guard. */
 @Controller('probe')
@@ -160,6 +177,44 @@ class ProbeController {
   @RequirePermission('docs', 'write')
   write() {
     return { ok: true };
+  }
+
+  @Get('notes/:id')
+  @RequirePermission('notes', 'read')
+  note(
+    @Req() req: FastifyRequest,
+    @CurrentUserId() userId: string,
+    @Param('id') id: string,
+  ) {
+    probeCalls.count++;
+    const ownerId = probeNotes.get(id);
+    if (ownerId === undefined) throw new NotFoundException();
+    assertOwner({
+      requestId: req.id,
+      actorUserId: userId,
+      operation: 'ProbeController.note',
+      resourceId: id,
+      ownerId,
+    });
+    return { id };
+  }
+
+  @Post('notes')
+  @RequirePermission('notes', 'write')
+  createNote(@Body() dto: ProbeNoteDto) {
+    // Only reached once the ValidationPipe accepted the body.
+    void dto;
+    probeCalls.count++;
+    return { ok: true };
+  }
+
+  /** A receipt header instead of a session; this probe does not verify it. */
+  @Get('receipt')
+  @AcceptReceipt('Deletion-Receipt')
+  @RequirePermission('users', 'delete')
+  receipt(@Req() req: FastifyRequest) {
+    probeCalls.count++;
+    return { branch: req.userId === undefined ? 'receipt' : 'session' };
   }
 
   /** No `@RequirePermission`: the guard must deny it. */
