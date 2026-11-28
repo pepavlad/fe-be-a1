@@ -23,7 +23,7 @@ const AUDITED = new Set<number>([
 /**
  * For the admin controllers. HttpExceptions pass through unchanged (string
  * bodies become JSON, as in `AuthErrorsFilter`); anything else becomes a
- * generic 503 and only its message is logged. Audited rejections carry the
+ * generic 503 and only its error name is logged. Audited rejections carry the
  * actor, the operation and the status only, never the request body.
  */
 @Catch()
@@ -46,7 +46,7 @@ export class RbacAdminFilter implements ExceptionFilter {
         typeof res === 'object' ? res : { statusCode: status, message: res };
     } else {
       this.logger.error(
-        exception instanceof Error ? exception.message : 'Unknown error',
+        exception instanceof Error ? exception.name : 'unknown',
       );
       const unavailable = new RbacServiceUnavailableError();
       status = unavailable.getStatus();

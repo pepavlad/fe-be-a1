@@ -1,6 +1,6 @@
 # RBAC
 
-Roles, permissions and grants live in the database. A global guard (`AccessGuard`) decides every request: a route is open only if it is marked `@Public()`, otherwise the caller must hold the permission the route names with `@RequirePermission(permission, action)`. The module also has the admin API to manage the policy, the default `user` role on activation, and a one-time bootstrap.
+Roles, permissions and grants live in the database. A global guard (`AccessGuard`) decides every request: a route is open without a session only if it is marked `@Public()`, or if its handler has `@AcceptReceipt` and the request carries the receipt header (the handler then verifies the receipt itself); otherwise the caller must hold the permission the route names with `@RequirePermission(permission, action)`. The module also has the admin API to manage the policy, the default `user` role on activation, and a one-time bootstrap.
 
 ## Model
 
@@ -46,7 +46,8 @@ Bad declarations (D3): the app still starts. At bootstrap `RouteDeclarationsServ
 `@AcceptReceipt(header)` is a **method** decorator only (a class-level use does not compile: on a class it would open every handler, including ones that never verify a receipt). The header name is stored trimmed and lowercased and must match `^[a-z0-9][a-z0-9-]*$`, else the decorator throws at load. It may be combined with `@RequirePermission` on the same handler.
 
 - Header present with a value that is non-empty after trimming: the guard skips access, CSRF and RBAC and allows the request. `request.userId` is **undefined**, so the handler must verify the receipt itself and must not use `@CurrentUserId()`.
-- Header absent, blank or sent twice (an array): the normal chain runs. A handler with a pair is decided by it; a receipt-only handler ends in 403 `permission_denied` after access and CSRF.
+- Header absent or blank: the normal chain runs. A handler with a pair is decided by it; a receipt-only handler ends in 403 `permission_denied` after access and CSRF.
+- Header sent twice: Node joins a duplicated custom header into one comma-joined string, so the receipt branch is taken and the handler's own verification must reject it. A non-string value (only possible through injection) takes the normal chain.
 - A receipt-branch request writes no `access.granted` line. Logging receipt use is the handler's job.
 - No route uses it yet: the deletion-status route `Deletion-Receipt` is meant for does not exist (see "Not done on purpose"). e2e uses a probe route.
 
@@ -166,6 +167,7 @@ One line per decision, written by the guard (`RbacAuditService`) and by `assertO
 | `access.route_invalid`    | error | `failure` | startup scan found a bad declaration                         | `operation, reason` (`missing` or `public_conflict`)                                                                                                                                                                                                                 |
 
 - Public routes and receipt-branch requests write no `access.*` line (a receipt-branch request logs no `access.granted`; the handler logs receipt use).
+- `access.denied` with category `ownership_denied` is written by `assertOwner` under logger context `AccessAudit`, while the guard's events use `RbacAudit`. Log pipelines should filter on the `event` field, not on the context.
 - Rejections on admin routes are logged twice on purpose: `access.*` from the guard (the authorization decision audit) and `rbac.admin_rejected` from `RbacAdminFilter` (the admin audit trail).
 - There is no external audit sink: lines go to the local stdout logger, so there is no audit-channel readiness check.
 

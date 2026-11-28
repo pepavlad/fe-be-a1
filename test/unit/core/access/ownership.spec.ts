@@ -22,6 +22,13 @@ describe('assertOwner', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('denies an empty actor id even when the owner id is empty too', () => {
+    expect(() =>
+      assertOwner({ ...base, actorUserId: '', ownerId: '' }),
+    ).toThrow(OwnershipDeniedError);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['u2', null])(
     'denies owner %p and logs exactly 7 keys',
     (ownerId) => {

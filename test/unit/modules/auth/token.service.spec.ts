@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 import * as jwt from 'jsonwebtoken';
 
 import {
@@ -205,8 +207,25 @@ describe('TokenService', () => {
         expiresIn: 900,
       });
     const now = Math.floor(Date.now() / 1000);
+    /** jwt.sign refuses a non-numeric exp / nbf, so the token is built by hand. */
+    const handmade = (extra: object) => {
+      const b64 = (o: object) =>
+        Buffer.from(JSON.stringify(o)).toString('base64url');
+      const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
+        sub: 'u1',
+        iss: ISS,
+        aud: AUD,
+        token_use: 'access',
+        iat: now,
+        ...extra,
+      })}`;
+      const sig = createHmac('sha256', ACCESS).update(body).digest('base64url');
+      return `${body}.${sig}`;
+    };
 
     it.each([
+      ['string exp', handmade({ exp: 'soon' }), 'claims'],
+      ['string nbf', handmade({ exp: now + 900, nbf: 'soon' }), 'claims'],
       ['undefined', undefined, 'missing'],
       ['empty', '', 'missing'],
       ['garbage', 'abc', 'malformed'],

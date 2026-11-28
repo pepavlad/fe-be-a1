@@ -89,7 +89,7 @@ describe('RbacAdminFilter', () => {
     const [body] = reply.send.mock.calls[0] as [Record<string, unknown>];
     expect(body).toMatchObject({ code: 'service_unavailable' });
     expect(JSON.stringify(body)).not.toContain('connection terminated');
-    expect(errorSpy).toHaveBeenCalledWith('connection terminated');
+    expect(errorSpy).toHaveBeenCalledWith('Error');
     expect(audit.adminRejected).toHaveBeenCalledWith({
       actorUserId: 'actor-1',
       operation: 'RolesController.create',
@@ -97,10 +97,21 @@ describe('RbacAdminFilter', () => {
     });
   });
 
+  it('logs the error name only, never a message with a secret', () => {
+    const { host, filter } = setup();
+    class DriverError extends Error {
+      name = 'DriverError';
+    }
+    filter.catch(new DriverError('password=hunter2-secret-value'), host);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith('DriverError');
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('hunter2');
+  });
+
   it('logs a non-Error throwable without its object', () => {
     const { host, filter } = setup();
     filter.catch({ secret: 'x' }, host);
-    expect(errorSpy).toHaveBeenCalledWith('Unknown error');
+    expect(errorSpy).toHaveBeenCalledWith('unknown');
   });
 
   it('falls back to an unknown operation when the guard did not name one', () => {

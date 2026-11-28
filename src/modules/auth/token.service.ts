@@ -19,6 +19,9 @@ const SIGNATURE_MESSAGES = new Set([
   'invalid algorithm',
 ]);
 
+/** jsonwebtoken: a wrong-typed `exp` / `nbf`. */
+const INVALID_TIME_CLAIM = /^invalid (exp|nbf) value$/;
+
 function rejectReason(error: unknown): SessionRejectReason {
   if (error instanceof jwt.TokenExpiredError) return 'expired';
   if (error instanceof jwt.NotBeforeError) return 'claims';
@@ -30,6 +33,7 @@ function rejectReason(error: unknown): SessionRejectReason {
     ) {
       return 'claims';
     }
+    if (INVALID_TIME_CLAIM.test(error.message)) return 'claims';
   }
   return 'malformed';
 }

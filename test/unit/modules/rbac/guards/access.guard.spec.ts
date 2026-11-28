@@ -274,6 +274,39 @@ describe('AccessGuard', () => {
     });
   });
 
+  it('CSRF returning false is audited as csrf_rejected and throws CsrfRejectedError', async () => {
+    const f = setup();
+    f.csrf.canActivate.mockReturnValue(false);
+
+    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+
+    expect(e).toBeInstanceOf(CsrfRejectedError);
+    expect(f.policy.decide).not.toHaveBeenCalled();
+    expect(f.audit.accessDenied).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.read',
+      actorUserId: 'user-1',
+      category: 'csrf_rejected',
+    });
+  });
+
+  it('access token check returning false is audited as missing and throws InvalidSessionError', async () => {
+    const f = setup();
+    f.accessToken.canActivate.mockResolvedValue(false);
+
+    const e = await failure(f.guard.canActivate(f.ctx(DocsController, 'read')));
+
+    expect(e).toBeInstanceOf(InvalidSessionError);
+    expect((e as InvalidSessionError).reason).toBe('missing');
+    expect(f.audit.sessionRejected).toHaveBeenCalledWith({
+      requestId: 'req-1',
+      operation: 'DocsController.read',
+      category: 'missing',
+    });
+    expect(f.csrf.canActivate).not.toHaveBeenCalled();
+    expect(f.policy.decide).not.toHaveBeenCalled();
+  });
+
   it('users 503 passes through with dependency users', async () => {
     const f = setup();
     const unavailable = new AuthorizationUnavailableError('users');

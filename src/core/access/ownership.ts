@@ -18,7 +18,9 @@ const logger = new Logger('AccessAudit');
  * depending on rbac.
  */
 export function assertOwner(check: OwnershipCheck): void {
-  if (check.ownerId === check.actorUserId) return;
+  const actorValid =
+    typeof check.actorUserId === 'string' && check.actorUserId !== '';
+  if (actorValid && check.ownerId === check.actorUserId) return;
   logger.warn(
     JSON.stringify({
       event: 'access.denied',

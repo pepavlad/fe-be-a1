@@ -75,7 +75,9 @@ export class AccessGuard implements CanActivate {
     }
 
     try {
-      await this.accessToken.canActivate(context);
+      if (!(await this.accessToken.canActivate(context))) {
+        throw new InvalidSessionError('missing');
+      }
     } catch (err) {
       if (err instanceof InvalidSessionError) {
         this.audit.sessionRejected({
@@ -98,7 +100,7 @@ export class AccessGuard implements CanActivate {
     }
 
     try {
-      this.csrf.canActivate(context);
+      if (!this.csrf.canActivate(context)) throw new CsrfRejectedError();
     } catch (err) {
       if (err instanceof CsrfRejectedError) {
         this.audit.accessDenied({
