@@ -1,4 +1,5 @@
 import { promises as fs } from 'fs';
+import type { FileHandle } from 'fs/promises';
 import { resolve, sep } from 'path';
 
 import {
@@ -21,11 +22,18 @@ export class LocalObjectStorage implements ObjectStorage {
   async read(key: string): Promise<ObjectReadResult> {
     const file = this.resolveKey(key);
     if (file === null) return { kind: 'not_found' };
+    let handle: FileHandle | undefined;
     try {
       // Open first, so a missing file is known before any streaming starts.
-      const handle = await fs.open(file, 'r');
+      handle = await fs.open(file, 'r');
+      // open() succeeds on a directory; EISDIR would surface mid-stream.
+      if (!(await handle.stat()).isFile()) {
+        await handle.close();
+        return { kind: 'not_found' };
+      }
       return { kind: 'found', body: handle.createReadStream() };
     } catch (err) {
+      await handle?.close().catch(() => undefined);
       return this.mapError(err);
     }
   }

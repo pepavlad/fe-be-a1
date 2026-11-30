@@ -57,6 +57,13 @@ describe('LocalObjectStorage', () => {
     expect(await fs.readFile(join(base, 'x'), 'utf8')).toBe('secret');
   });
 
+  it('read of a directory key is not_found', async () => {
+    await fs.mkdir(join(root, 'photos'));
+
+    expect(await storage.read('photos')).toEqual({ kind: 'not_found' });
+    expect(await storage.read('photos/')).toEqual({ kind: 'not_found' });
+  });
+
   it('unreadable root is unavailable', async () => {
     const fileRoot = join(base, 'afile');
     await fs.writeFile(fileRoot, 'x');
