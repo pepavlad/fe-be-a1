@@ -111,6 +111,18 @@ export const configValidationSchema = Joi.object<Config>({
     .default(''),
 
   /**
+   * Object storage: `local` is for one development instance only
+   */
+  OBJECT_STORAGE_DRIVER: Joi.when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().valid('s3').required(),
+    otherwise: Joi.string().valid('local', 's3').optional().default('local'),
+  }),
+  OBJECT_STORAGE_LOCAL_DIR: Joi.string()
+    .optional()
+    .default('var/object-storage'),
+
+  /**
    * SMTP options
    */
   SMTP_HOST: Joi.string().required(),

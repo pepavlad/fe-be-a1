@@ -227,3 +227,30 @@ describe('configValidationSchema (rbac)', () => {
     ).toBeUndefined();
   });
 });
+
+describe('configValidationSchema (object storage)', () => {
+  it('defaults the driver to local and the dir to var/object-storage', () => {
+    const result = validate();
+
+    expect(result.error).toBeUndefined();
+    const config = result.value as Config;
+    expect(config.OBJECT_STORAGE_DRIVER).toBe('local');
+    expect(config.OBJECT_STORAGE_LOCAL_DIR).toBe('var/object-storage');
+  });
+
+  it('rejects local storage in production', () => {
+    const { error } = validate({
+      NODE_ENV: 'production',
+      OBJECT_STORAGE_DRIVER: 'local',
+    });
+
+    expect(error).toBeDefined();
+  });
+
+  it('accepts s3 in production and rejects unknown drivers', () => {
+    expect(
+      validate({ NODE_ENV: 'production', OBJECT_STORAGE_DRIVER: 's3' }).error,
+    ).toBeUndefined();
+    expect(validate({ OBJECT_STORAGE_DRIVER: 'gcs' }).error).toBeDefined();
+  });
+});

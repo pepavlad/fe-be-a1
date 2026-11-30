@@ -62,6 +62,12 @@ export interface Config {
   RBAC_BOOTSTRAP_ADMIN_USER_ID?: string;
 
   /**
+   * Object storage: `local` is for one development instance only
+   */
+  OBJECT_STORAGE_DRIVER?: 'local' | 's3';
+  OBJECT_STORAGE_LOCAL_DIR?: string;
+
+  /**
    * SMTP options
    */
   SMTP_HOST: string;
