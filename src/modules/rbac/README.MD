@@ -57,7 +57,7 @@ Bad declarations (D3): the app still starts. At bootstrap `RouteDeclarationsServ
 - Do not add `AccessTokenGuard` / `CsrfGuard` to a protected route; the global guard already does it. Use `@CurrentUserId()` for the id.
 - Unauthorised callers get 401 / 403 / 503 before any 400 / 404, and a route-level `ThrottlerGuard` does **not** throttle requests that fail the global checks (only the ones that got through). Public routes keep their own throttling.
 - Ownership: after `@RequirePermission` has let the caller in, the handler loads the resource (404 if it is missing), then calls `assertOwner({ requestId, actorUserId, operation, resourceId, ownerId })` from `src/core/access/ownership.ts`. A mismatch is 403 `ownership_denied` and one `access.denied` line with `resourceId`. It lives in core so any module can call it without depending on rbac. The resource id never reaches a log before RBAC has allowed the request.
-- The `users` own-profile `read` route (`GET /users/:userId`) exists; `update` / `delete` do not yet, though the permission and the `user` grant do. The module that adds them declares `@RequirePermission('users', ...)` (see "Not done on purpose").
+- The `users` read routes exist: `GET /users/:userId` and `GET /users/:userId/photo`, both `@RequirePermission('users', 'read', { foreign: { param: 'userId', action: 'read_any' } })` (own profile with `read`, any other with `read_any` too; see the users README). `update` / `delete` routes do not yet, though the permissions and the `user` grant do. The module that adds them declares `@RequirePermission('users', ...)` (see "Not done on purpose").
 
 ## Admin API
 
@@ -204,6 +204,6 @@ rbac/
 
 - OpenAPI / Swagger (spec §1.3.2, §1.6): the project has no OpenAPI tooling (`@nestjs/swagger` is not installed and no route is documented). It is its own plan.
 - The deletion-status route that `Deletion-Receipt` is meant for: it does not exist, so `@AcceptReceipt` has no production user yet and the branch is tested through a probe.
-- Own-profile `update` / `delete` routes: the permission and the `user` grant exist, the endpoints belong to a later module (`read` exists). e2e uses a test-only probe controller.
+- Own-profile `update` / `delete` routes: the permission and the `user` grant exist, the endpoints belong to a later module (`read` exists: `GET /users/:userId` and `/users/:userId/photo`). e2e uses a test-only probe controller.
 - Pushing policy changes to other instances: they pick up the new version on their next request.
 - Cleanup or archiving of anything; there is no soft delete.
