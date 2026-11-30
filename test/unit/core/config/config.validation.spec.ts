@@ -228,6 +228,11 @@ describe('configValidationSchema (rbac)', () => {
   });
 });
 
+const s3Env = {
+  OBJECT_STORAGE_S3_BUCKET: 'bucket',
+  OBJECT_STORAGE_S3_REGION: 'eu-central-1',
+};
+
 describe('configValidationSchema (object storage)', () => {
   it('defaults the driver to local and the dir to var/object-storage', () => {
     const result = validate();
@@ -249,8 +254,92 @@ describe('configValidationSchema (object storage)', () => {
 
   it('accepts s3 in production and rejects unknown drivers', () => {
     expect(
-      validate({ NODE_ENV: 'production', OBJECT_STORAGE_DRIVER: 's3' }).error,
+      validate({
+        NODE_ENV: 'production',
+        OBJECT_STORAGE_DRIVER: 's3',
+        ...s3Env,
+      }).error,
     ).toBeUndefined();
     expect(validate({ OBJECT_STORAGE_DRIVER: 'gcs' }).error).toBeDefined();
+  });
+
+  it('s3 requires bucket and region', () => {
+    expect(validate({ OBJECT_STORAGE_DRIVER: 's3' }).error).toBeDefined();
+    expect(
+      validate({
+        OBJECT_STORAGE_DRIVER: 's3',
+        OBJECT_STORAGE_S3_BUCKET: 'bucket',
+      }).error,
+    ).toBeDefined();
+    expect(
+      validate({
+        OBJECT_STORAGE_DRIVER: 's3',
+        OBJECT_STORAGE_S3_REGION: 'eu-central-1',
+      }).error,
+    ).toBeDefined();
+    expect(
+      validate({
+        NODE_ENV: 'production',
+        OBJECT_STORAGE_DRIVER: 's3',
+        OBJECT_STORAGE_S3_BUCKET: '',
+        OBJECT_STORAGE_S3_REGION: 'eu-central-1',
+      }).error,
+    ).toBeDefined();
+  });
+
+  it('does not require bucket and region for the local driver', () => {
+    expect(
+      validate({
+        OBJECT_STORAGE_S3_BUCKET: '',
+        OBJECT_STORAGE_S3_REGION: '',
+      }).error,
+    ).toBeUndefined();
+  });
+
+  it('applies s3 defaults and validates the endpoint', () => {
+    const result = validate({ OBJECT_STORAGE_DRIVER: 's3', ...s3Env });
+    expect(result.error).toBeUndefined();
+    const config = result.value as Config;
+    expect(config.OBJECT_STORAGE_S3_FORCE_PATH_STYLE).toBe(false);
+    expect(
+      validate({
+        OBJECT_STORAGE_DRIVER: 's3',
+        ...s3Env,
+        OBJECT_STORAGE_S3_ENDPOINT: 'http://localhost:9000',
+        OBJECT_STORAGE_S3_FORCE_PATH_STYLE: 'true',
+      }).error,
+    ).toBeUndefined();
+    expect(
+      validate({
+        OBJECT_STORAGE_DRIVER: 's3',
+        ...s3Env,
+        OBJECT_STORAGE_S3_ENDPOINT: 'not a uri',
+      }).error,
+    ).toBeDefined();
+  });
+
+  it('access key without secret is rejected, and vice versa', () => {
+    const base = { OBJECT_STORAGE_DRIVER: 's3', ...s3Env };
+    expect(
+      validate({ ...base, OBJECT_STORAGE_S3_ACCESS_KEY_ID: 'id' }).error,
+    ).toBeDefined();
+    expect(
+      validate({ ...base, OBJECT_STORAGE_S3_SECRET_ACCESS_KEY: 'secret' })
+        .error,
+    ).toBeDefined();
+    expect(
+      validate({
+        ...base,
+        OBJECT_STORAGE_S3_ACCESS_KEY_ID: 'id',
+        OBJECT_STORAGE_S3_SECRET_ACCESS_KEY: 'secret',
+      }).error,
+    ).toBeUndefined();
+    expect(
+      validate({
+        ...base,
+        OBJECT_STORAGE_S3_ACCESS_KEY_ID: '',
+        OBJECT_STORAGE_S3_SECRET_ACCESS_KEY: '',
+      }).error,
+    ).toBeUndefined();
   });
 });

@@ -66,6 +66,15 @@ export interface Config {
    */
   OBJECT_STORAGE_DRIVER?: 'local' | 's3';
   OBJECT_STORAGE_LOCAL_DIR?: string;
+  /** S3 driver: bucket and region are required when the driver is `s3` */
+  OBJECT_STORAGE_S3_BUCKET?: string;
+  OBJECT_STORAGE_S3_REGION?: string;
+  /** Empty = AWS */
+  OBJECT_STORAGE_S3_ENDPOINT?: string;
+  OBJECT_STORAGE_S3_FORCE_PATH_STYLE?: boolean;
+  /** Both or neither; empty = the SDK's default credential chain */
+  OBJECT_STORAGE_S3_ACCESS_KEY_ID?: string;
+  OBJECT_STORAGE_S3_SECRET_ACCESS_KEY?: string;
 
   /**
    * SMTP options

@@ -121,6 +121,20 @@ export const configValidationSchema = Joi.object<Config>({
   OBJECT_STORAGE_LOCAL_DIR: Joi.string()
     .optional()
     .default('var/object-storage'),
+  OBJECT_STORAGE_S3_BUCKET: Joi.when('OBJECT_STORAGE_DRIVER', {
+    is: 's3',
+    then: Joi.string().required(),
+    otherwise: Joi.string().allow('').optional(),
+  }),
+  OBJECT_STORAGE_S3_REGION: Joi.when('OBJECT_STORAGE_DRIVER', {
+    is: 's3',
+    then: Joi.string().required(),
+    otherwise: Joi.string().allow('').optional(),
+  }),
+  OBJECT_STORAGE_S3_ENDPOINT: Joi.string().uri().allow('').optional(),
+  OBJECT_STORAGE_S3_FORCE_PATH_STYLE: Joi.boolean().optional().default(false),
+  OBJECT_STORAGE_S3_ACCESS_KEY_ID: Joi.string().allow('').optional(),
+  OBJECT_STORAGE_S3_SECRET_ACCESS_KEY: Joi.string().allow('').optional(),
 
   /**
    * SMTP options
@@ -142,4 +156,14 @@ export const configValidationSchema = Joi.object<Config>({
   POSTGRES_SYNCHRONIZE: Joi.boolean().optional().default(false),
   POSTGRES_LOGGING: Joi.boolean().optional().default(false),
   POSTGRES_MIGRATIONS_RUN: Joi.boolean().optional().default(false),
+}).custom((value: Record<string, unknown>, helpers) => {
+  const hasId = Boolean(value.OBJECT_STORAGE_S3_ACCESS_KEY_ID);
+  const hasSecret = Boolean(value.OBJECT_STORAGE_S3_SECRET_ACCESS_KEY);
+  if (hasId !== hasSecret) {
+    return helpers.message({
+      custom:
+        'OBJECT_STORAGE_S3_ACCESS_KEY_ID and OBJECT_STORAGE_S3_SECRET_ACCESS_KEY must be set together',
+    });
+  }
+  return value;
 });
