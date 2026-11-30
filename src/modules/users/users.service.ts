@@ -4,9 +4,15 @@ import { Repository } from 'typeorm';
 
 import { HashingService } from './hashing.service';
 import { User } from './entities/user.entity';
-import { BCRYPT_MAX_INPUT_BYTES } from './users.constants';
+import { BCRYPT_MAX_INPUT_BYTES, UUID_PATTERN } from './users.constants';
 import { isUniqueViolation, UserEmailTakenError } from './users.errors';
-import { CreateUserInput, UserRecord, UserStatus } from './users.types';
+import {
+  CreateUserInput,
+  UserPhotoRow,
+  UserProfileRow,
+  UserRecord,
+  UserStatus,
+} from './users.types';
 
 /**
  * The users module's public API. The `User` entity never leaves this module;
@@ -65,6 +71,53 @@ export class UsersService {
       select: { id: true, status: true },
     });
     return user ? { id: user.id, status: user.status } : null;
+  }
+
+  /**
+   * Safe-profile columns only. `null` for no row or a non-UUID id (the column
+   * is `uuid`; querying with anything else would fail in Postgres).
+   */
+  async findProfileById(id: string): Promise<UserProfileRow | null> {
+    if (!UUID_PATTERN.test(id)) {
+      return null;
+    }
+    const user = await this.users.findOne({
+      where: { id },
+      select: {
+        id: true,
+        email: true,
+        displayName: true,
+        photoKey: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    return user
+      ? {
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName,
+          photoKey: user.photoKey,
+          status: user.status,
+          createdAt: user.createdAt,
+          updatedAt: user.updatedAt,
+        }
+      : null;
+  }
+
+  /** Only id, status and photo key. `null` for no row or a non-UUID id. */
+  async findPhotoById(id: string): Promise<UserPhotoRow | null> {
+    if (!UUID_PATTERN.test(id)) {
+      return null;
+    }
+    const user = await this.users.findOne({
+      where: { id },
+      select: { id: true, status: true, photoKey: true },
+    });
+    return user
+      ? { id: user.id, status: user.status, photoKey: user.photoKey }
+      : null;
   }
 
   /**

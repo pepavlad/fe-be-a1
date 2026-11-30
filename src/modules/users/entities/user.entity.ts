@@ -4,6 +4,7 @@ import {
   Entity,
   PrimaryGeneratedColumn,
   Unique,
+  UpdateDateColumn,
 } from 'typeorm';
 
 import { UserStatus } from '../users.types';
@@ -29,4 +30,14 @@ export class User {
 
   @Column({ name: 'activated_at', type: 'timestamptz', nullable: true })
   activatedAt!: Date | null;
+
+  @Column({ name: 'display_name', type: 'varchar', length: 80, nullable: true })
+  displayName!: string | null;
+
+  /** Object-storage key of the photo. Never leaves the users module. */
+  @Column({ name: 'photo_key', type: 'varchar', length: 512, nullable: true })
+  photoKey!: string | null;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt!: Date;
 }

@@ -283,4 +283,98 @@ describe('UsersService', () => {
       });
     });
   });
+
+  describe('profile reads', () => {
+    const ID = '0b9f3c1e-6d4a-4f1b-9a52-3c7e8d2f1a40';
+    const profileSelect = {
+      id: true,
+      email: true,
+      displayName: true,
+      photoKey: true,
+      status: true,
+      createdAt: true,
+      updatedAt: true,
+    };
+
+    it('findProfileById selects only the safe-profile columns', async () => {
+      const { repo, service } = createService();
+      repo.findOne.mockResolvedValue(
+        entity({
+          id: ID,
+          displayName: 'Ann',
+          photoKey: 'k/1',
+          updatedAt: NOW,
+        }),
+      );
+
+      const row = await service.findProfileById(ID);
+
+      expect(repo.findOne).toHaveBeenCalledWith({
+        where: { id: ID },
+        select: profileSelect,
+      });
+      expect(row).toEqual({
+        id: ID,
+        email: 'a@b.co',
+        displayName: 'Ann',
+        photoKey: 'k/1',
+        status: UserStatus.Active,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+    });
+
+    it('findPhotoById selects only id, status, photoKey', async () => {
+      const { repo, service } = createService();
+      repo.findOne.mockResolvedValue(entity({ id: ID, photoKey: 'k/1' }));
+
+      const row = await service.findPhotoById(ID);
+
+      expect(repo.findOne).toHaveBeenCalledWith({
+        where: { id: ID },
+        select: { id: true, status: true, photoKey: true },
+      });
+      expect(row).toEqual({
+        id: ID,
+        status: UserStatus.Active,
+        photoKey: 'k/1',
+      });
+    });
+
+    it.each(['abc', 'a'.repeat(128)])(
+      'returns null for non-uuid %s without querying',
+      async (id) => {
+        const { repo, service } = createService();
+
+        await expect(service.findProfileById(id)).resolves.toBeNull();
+        await expect(service.findPhotoById(id)).resolves.toBeNull();
+
+        expect(repo.findOne).not.toHaveBeenCalled();
+      },
+    );
+
+    it('returns null when no row', async () => {
+      const { repo, service } = createService();
+      repo.findOne.mockResolvedValue(null);
+
+      await expect(service.findProfileById(ID)).resolves.toBeNull();
+      await expect(service.findPhotoById(ID)).resolves.toBeNull();
+    });
+
+    it('findById and toRecord never expose photoKey or displayName', async () => {
+      const { repo, service } = createService();
+      repo.findOneBy.mockResolvedValue(
+        entity({ displayName: 'Ann', photoKey: 'k/1', updatedAt: NOW }),
+      );
+
+      const record = await service.findById('user-1');
+
+      expect(Object.keys(record!).sort()).toEqual([
+        'activatedAt',
+        'email',
+        'id',
+        'status',
+      ]);
+    });
+  });
 });
