@@ -48,6 +48,8 @@ export interface Config {
   JWT_ISSUER: string;
   JWT_AUDIENCE: string;
   LOGIN_LINK_BASE_URL: string;
+  /** Public https origin of this API, used to build photo URLs */
+  PUBLIC_API_BASE_URL: string;
   AUTH_THROTTLE_TTL?: number;
   AUTH_THROTTLE_LIMIT?: number;
   /**
@@ -60,6 +62,21 @@ export interface Config {
    * RBAC: user who gets role `admin` from the one-time bootstrap; empty = skip
    */
   RBAC_BOOTSTRAP_ADMIN_USER_ID?: string;
+
+  /**
+   * Object storage: `local` is for one development instance only
+   */
+  OBJECT_STORAGE_DRIVER?: 'local' | 's3';
+  OBJECT_STORAGE_LOCAL_DIR?: string;
+  /** S3 driver: bucket and region are required when the driver is `s3` */
+  OBJECT_STORAGE_S3_BUCKET?: string;
+  OBJECT_STORAGE_S3_REGION?: string;
+  /** Empty = AWS */
+  OBJECT_STORAGE_S3_ENDPOINT?: string;
+  OBJECT_STORAGE_S3_FORCE_PATH_STYLE?: boolean;
+  /** Both or neither; empty = the SDK's default credential chain */
+  OBJECT_STORAGE_S3_ACCESS_KEY_ID?: string;
+  OBJECT_STORAGE_S3_SECRET_ACCESS_KEY?: string;
 
   /**
    * SMTP options

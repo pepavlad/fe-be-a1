@@ -35,7 +35,9 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * 4. CSRF, only for a valid session: 403 `csrf_rejected`.
  * 5. RBAC: no permission pair (receipt-only route) or a denial is 403
  *    `permission_denied`; an unavailable policy is 503 (`rbac_version` /
- *    `rbac_snapshot`, also for any unexpected error).
+ *    `rbac_snapshot`, also for any unexpected error). With `foreign`
+ *    declared and the route param not equal to the caller's id, a second
+ *    decision for the foreign action follows the base one.
  *
  * Every rejection is audited with the request id and operation; an allowed
  * non-safe request logs `access.granted` with the policy version.
@@ -124,13 +126,55 @@ export class AccessGuard implements CanActivate {
       throw new PermissionDeniedError();
     }
 
+    let action = required.action;
+    let policyVersion = await this.decideOrThrow(
+      requestId,
+      operation,
+      userId,
+      required.permission,
+      action,
+    );
+    if (required.foreign !== undefined) {
+      const params = request.params as Record<string, unknown> | undefined;
+      if (params?.[required.foreign.param] !== userId) {
+        action = required.foreign.action;
+        policyVersion = await this.decideOrThrow(
+          requestId,
+          operation,
+          userId,
+          required.permission,
+          action,
+        );
+      }
+    }
+
+    if (!SAFE_METHODS.has(request.method.toUpperCase())) {
+      this.audit.accessGranted({
+        requestId,
+        operation,
+        actorUserId: userId,
+        permission: required.permission,
+        action,
+        policyVersion,
+      });
+    }
+    return true;
+  }
+
+  /**
+   * One policy decision: returns its policy version when allowed, throws 403
+   * (audited with this action) when denied, 503 when the policy is unavailable.
+   */
+  private async decideOrThrow(
+    requestId: string,
+    operation: string,
+    userId: string,
+    permission: string,
+    action: string,
+  ): Promise<number> {
     let decision: PolicyDecision;
     try {
-      decision = await this.policy.decide(
-        userId,
-        required.permission,
-        required.action,
-      );
+      decision = await this.policy.decide(userId, permission, action);
     } catch (err) {
       throw this.unavailable(
         requestId,
@@ -140,31 +184,19 @@ export class AccessGuard implements CanActivate {
           : new AuthorizationUnavailableError('rbac_snapshot'),
       );
     }
-
     if (!decision.allowed) {
       this.audit.accessDenied({
         requestId,
         operation,
         actorUserId: userId,
         category: 'permission_denied',
-        permission: required.permission,
-        action: required.action,
+        permission,
+        action,
         policyVersion: decision.policyVersion,
       });
       throw new PermissionDeniedError();
     }
-
-    if (!SAFE_METHODS.has(request.method.toUpperCase())) {
-      this.audit.accessGranted({
-        requestId,
-        operation,
-        actorUserId: userId,
-        permission: required.permission,
-        action: required.action,
-        policyVersion: decision.policyVersion,
-      });
-    }
-    return true;
+    return decision.policyVersion;
   }
 
   /** Audits the 503 and hands the error back for the caller to throw. */

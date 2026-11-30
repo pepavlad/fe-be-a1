@@ -82,6 +82,10 @@ export const configValidationSchema = Joi.object<Config>({
   JWT_ISSUER: Joi.string().required(),
   JWT_AUDIENCE: Joi.string().required(),
   LOGIN_LINK_BASE_URL: Joi.string().uri().required(),
+  PUBLIC_API_BASE_URL: Joi.string()
+    .uri({ scheme: ['https'] })
+    .pattern(/^[^?#]*$/)
+    .required(),
   AUTH_THROTTLE_TTL: Joi.number().optional().default(60000),
   AUTH_THROTTLE_LIMIT: Joi.number().optional().default(10),
   FRONTEND_ORIGIN: Joi.string()
@@ -111,6 +115,32 @@ export const configValidationSchema = Joi.object<Config>({
     .default(''),
 
   /**
+   * Object storage: `local` is for one development instance only
+   */
+  OBJECT_STORAGE_DRIVER: Joi.when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().valid('s3').required(),
+    otherwise: Joi.string().valid('local', 's3').optional().default('local'),
+  }),
+  OBJECT_STORAGE_LOCAL_DIR: Joi.string()
+    .optional()
+    .default('var/object-storage'),
+  OBJECT_STORAGE_S3_BUCKET: Joi.when('OBJECT_STORAGE_DRIVER', {
+    is: 's3',
+    then: Joi.string().required(),
+    otherwise: Joi.string().allow('').optional(),
+  }),
+  OBJECT_STORAGE_S3_REGION: Joi.when('OBJECT_STORAGE_DRIVER', {
+    is: 's3',
+    then: Joi.string().required(),
+    otherwise: Joi.string().allow('').optional(),
+  }),
+  OBJECT_STORAGE_S3_ENDPOINT: Joi.string().uri().allow('').optional(),
+  OBJECT_STORAGE_S3_FORCE_PATH_STYLE: Joi.boolean().optional().default(false),
+  OBJECT_STORAGE_S3_ACCESS_KEY_ID: Joi.string().allow('').optional(),
+  OBJECT_STORAGE_S3_SECRET_ACCESS_KEY: Joi.string().allow('').optional(),
+
+  /**
    * SMTP options
    */
   SMTP_HOST: Joi.string().required(),
@@ -130,4 +160,14 @@ export const configValidationSchema = Joi.object<Config>({
   POSTGRES_SYNCHRONIZE: Joi.boolean().optional().default(false),
   POSTGRES_LOGGING: Joi.boolean().optional().default(false),
   POSTGRES_MIGRATIONS_RUN: Joi.boolean().optional().default(false),
+}).custom((value: Record<string, unknown>, helpers) => {
+  const hasId = Boolean(value.OBJECT_STORAGE_S3_ACCESS_KEY_ID);
+  const hasSecret = Boolean(value.OBJECT_STORAGE_S3_SECRET_ACCESS_KEY);
+  if (hasId !== hasSecret) {
+    return helpers.message({
+      custom:
+        'OBJECT_STORAGE_S3_ACCESS_KEY_ID and OBJECT_STORAGE_S3_SECRET_ACCESS_KEY must be set together',
+    });
+  }
+  return value;
 });

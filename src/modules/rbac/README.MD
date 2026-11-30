@@ -24,6 +24,7 @@ Declarations:
 
 - `@Public()` (`src/core/access/public.decorator.ts`, on a handler or a whole controller): a route nobody authenticates; only its own guards run. Used by `AuthController`, `RegistrationController`, `HealthController`.
 - `@RequirePermission('users', 'read')` (`modules/rbac/decorators/require-permission.decorator.ts`): the caller needs a role with a grant on that permission that is all-actions or lists the action.
+- `@RequirePermission('users', 'read', { foreign: { param: 'userId', action: 'read_any' } })`: the base pair is checked first; then, if `request.params.userId` is not exactly the caller's id (raw string, before pipes; a missing or non-string param counts as foreign), the guard decides a second time for `read_any`. A denial is 403 `permission_denied`, audited with the foreign action (`read_any`) and no target id; a failing decision is 503. `foreign.param` must match `/^[A-Za-z_][A-Za-z0-9_]*$/`; `foreign.action` is normalised like `action`.
 - `@AcceptReceipt('Deletion-Receipt')` (`src/core/access/receipt.decorator.ts`): see "Receipt branch".
 
 Precedence (`resolveDeclaration`; the guard and the startup scan share it):
@@ -56,7 +57,7 @@ Bad declarations (D3): the app still starts. At bootstrap `RouteDeclarationsServ
 - Do not add `AccessTokenGuard` / `CsrfGuard` to a protected route; the global guard already does it. Use `@CurrentUserId()` for the id.
 - Unauthorised callers get 401 / 403 / 503 before any 400 / 404, and a route-level `ThrottlerGuard` does **not** throttle requests that fail the global checks (only the ones that got through). Public routes keep their own throttling.
 - Ownership: after `@RequirePermission` has let the caller in, the handler loads the resource (404 if it is missing), then calls `assertOwner({ requestId, actorUserId, operation, resourceId, ownerId })` from `src/core/access/ownership.ts`. A mismatch is 403 `ownership_denied` and one `access.denied` line with `resourceId`. It lives in core so any module can call it without depending on rbac. The resource id never reaches a log before RBAC has allowed the request.
-- The `users` profile routes (own `read` / `update` / `delete`) do not exist yet; the permission and the `user` grant do. The module that adds them declares `@RequirePermission('users', ...)` (see "Not done on purpose").
+- The `users` read routes exist: `GET /users/:userId` and `GET /users/:userId/photo`, both `@RequirePermission('users', 'read', { foreign: { param: 'userId', action: 'read_any' } })` (own profile with `read`, any other with `read_any` too; see the users README). `update` / `delete` routes do not yet, though the permissions and the `user` grant do. The module that adds them declares `@RequirePermission('users', ...)` (see "Not done on purpose").
 
 ## Admin API
 
@@ -203,6 +204,6 @@ rbac/
 
 - OpenAPI / Swagger (spec §1.3.2, §1.6): the project has no OpenAPI tooling (`@nestjs/swagger` is not installed and no route is documented). It is its own plan.
 - The deletion-status route that `Deletion-Receipt` is meant for: it does not exist, so `@AcceptReceipt` has no production user yet and the branch is tested through a probe.
-- Own-profile routes (`users` `read` / `update` / `delete`): the permission and the `user` grant exist, the endpoints belong to a later module. e2e uses a test-only probe controller.
+- Own-profile `update` / `delete` routes: the permission and the `user` grant exist, the endpoints belong to a later module (`read` exists: `GET /users/:userId` and `/users/:userId/photo`). e2e uses a test-only probe controller.
 - Pushing policy changes to other instances: they pick up the new version on their next request.
 - Cleanup or archiving of anything; there is no soft delete.

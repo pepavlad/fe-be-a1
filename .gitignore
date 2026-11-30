@@ -41,3 +41,5 @@ lerna-debug.log*
 # superpowers executor workspace
 /.superpowers
 docs
+# local object storage
+/var/

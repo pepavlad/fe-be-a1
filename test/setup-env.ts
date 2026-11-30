@@ -2,6 +2,9 @@
  * Runs before the e2e suites import AppModule (ConfigModule validates env at
  * import time). Order of precedence: real env > .env > the defaults below.
  */
+import { mkdtempSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { config as loadDotenv } from 'dotenv';
 
 loadDotenv({ quiet: true });
@@ -23,6 +26,7 @@ const defaults: Record<string, string> = {
   JWT_ISSUER: 'mnt-e2e',
   JWT_AUDIENCE: 'mnt-e2e-web',
   LOGIN_LINK_BASE_URL: 'http://localhost:4200/confirm-login',
+  PUBLIC_API_BASE_URL: 'https://api.example.test',
   SMTP_HOST: 'localhost',
   SMTP_PORT: '1025',
   MAIL_FROM: 'noreply@example.com',
@@ -55,3 +59,8 @@ process.env.HEALTH_CHECK_ENABLED = 'false';
 // The boot-time bootstrap must not use a real admin id from .env: that user is
 // not in the test database, so boot would fail. Suites call run() themselves.
 process.env.RBAC_BOOTSTRAP_ADMIN_USER_ID = '';
+// Object storage: local driver on a fresh temp dir, never a path from .env.
+process.env.OBJECT_STORAGE_DRIVER = 'local';
+process.env.OBJECT_STORAGE_LOCAL_DIR = mkdtempSync(
+  join(tmpdir(), 'mnt-e2e-storage-'),
+);

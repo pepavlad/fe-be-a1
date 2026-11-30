@@ -36,6 +36,13 @@ class OpenController {
   guarded() {}
 }
 
+class ProfileController {
+  @RequirePermission('users', 'read', {
+    foreign: { param: 'userId', action: 'read_any' },
+  })
+  get() {}
+}
+
 class BareController {
   unmarked() {}
 }
@@ -52,6 +59,7 @@ interface FakeRequest {
   method: string;
   headers: Record<string, string | undefined>;
   userId?: string;
+  params?: Record<string, unknown>;
   rbacOperation?: string;
 }
 
@@ -463,5 +471,111 @@ describe('AccessGuard', () => {
       dependency: 'rbac_snapshot',
     });
     expect(f.audit.accessDenied).not.toHaveBeenCalled();
+  });
+
+  describe('foreign action', () => {
+    it('same id: one decide for the base action', async () => {
+      const f = setup();
+      f.request.params = { userId: 'user-1' };
+
+      await expect(
+        f.guard.canActivate(f.ctx(ProfileController, 'get')),
+      ).resolves.toBe(true);
+
+      expect(f.policy.decide.mock.calls).toEqual([['user-1', 'users', 'read']]);
+    });
+
+    it('different id: second decide for the foreign action', async () => {
+      const f = setup();
+      f.request.params = { userId: 'other' };
+
+      await expect(
+        f.guard.canActivate(f.ctx(ProfileController, 'get')),
+      ).resolves.toBe(true);
+
+      expect(f.policy.decide.mock.calls).toEqual([
+        ['user-1', 'users', 'read'],
+        ['user-1', 'users', 'read_any'],
+      ]);
+    });
+
+    it('foreign denial is 403 permission_denied and audited with the foreign action', async () => {
+      const f = setup();
+      f.request.params = { userId: 'other' };
+      f.policy.decide
+        .mockResolvedValueOnce({ allowed: true, policyVersion: 7 })
+        .mockResolvedValueOnce({ allowed: false, policyVersion: 7 });
+
+      const e = await failure(
+        f.guard.canActivate(f.ctx(ProfileController, 'get')),
+      );
+
+      expect(e).toBeInstanceOf(PermissionDeniedError);
+      expect(f.audit.accessDenied).toHaveBeenCalledWith({
+        requestId: 'req-1',
+        operation: 'ProfileController.get',
+        actorUserId: 'user-1',
+        category: 'permission_denied',
+        permission: 'users',
+        action: 'read_any',
+        policyVersion: 7,
+      });
+    });
+
+    it('base denial skips the foreign decide', async () => {
+      const f = setup();
+      f.request.params = { userId: 'other' };
+      f.policy.decide.mockResolvedValueOnce({
+        allowed: false,
+        policyVersion: 7,
+      });
+
+      const e = await failure(
+        f.guard.canActivate(f.ctx(ProfileController, 'get')),
+      );
+
+      expect(e).toBeInstanceOf(PermissionDeniedError);
+      expect(f.policy.decide).toHaveBeenCalledTimes(1);
+    });
+
+    it('params differing only in case are foreign', async () => {
+      const f = setup();
+      f.request.params = { userId: 'USER-1' };
+
+      await f.guard.canActivate(f.ctx(ProfileController, 'get'));
+
+      expect(f.policy.decide).toHaveBeenCalledTimes(2);
+    });
+
+    it('missing param is foreign', async () => {
+      const f = setup();
+      f.request.params = {};
+
+      await f.guard.canActivate(f.ctx(ProfileController, 'get'));
+
+      expect(f.policy.decide).toHaveBeenCalledTimes(2);
+    });
+
+    it('foreign decide failure is 503', async () => {
+      const f = setup();
+      f.request.params = { userId: 'other' };
+      f.policy.decide
+        .mockResolvedValueOnce({ allowed: true, policyVersion: 7 })
+        .mockRejectedValueOnce(new Error('x'));
+
+      const e = await failure(
+        f.guard.canActivate(f.ctx(ProfileController, 'get')),
+      );
+
+      expect(e).toBeInstanceOf(AuthorizationUnavailableError);
+      expect((e as AuthorizationUnavailableError).dependency).toBe(
+        'rbac_snapshot',
+      );
+      expect(f.audit.authorizationUnavailable).toHaveBeenCalledWith({
+        requestId: 'req-1',
+        operation: 'ProfileController.get',
+        dependency: 'rbac_snapshot',
+      });
+    });
   });
 });
