@@ -7,12 +7,14 @@ import {
   Req,
   Res,
   StreamableFile,
+  UseGuards,
 } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { CurrentUserId } from '@/modules/auth/decorators/current-user-id.decorator';
 import { RequirePermission } from '@/modules/rbac/decorators/require-permission.decorator';
 
+import { ProfileThrottlerGuard } from './guards/profile-throttler.guard';
 import { UserIdParamDto } from './dto/user-id-param.dto';
 import { ProfileService } from './profile.service';
 import { UsersAuditService, UsersReadContext } from './users-audit.service';
@@ -27,6 +29,7 @@ import { SafeProfile } from './users.types';
  * global AccessGuard has already checked the session, `read` and, for a
  * foreign id, `read_any`. Self successes are not audited.
  */
+@UseGuards(ProfileThrottlerGuard)
 @Controller('users')
 export class UsersController {
   constructor(
