@@ -82,6 +82,9 @@ export const configValidationSchema = Joi.object<Config>({
   JWT_ISSUER: Joi.string().required(),
   JWT_AUDIENCE: Joi.string().required(),
   LOGIN_LINK_BASE_URL: Joi.string().uri().required(),
+  PUBLIC_API_BASE_URL: Joi.string()
+    .uri({ scheme: ['https'] })
+    .required(),
   AUTH_THROTTLE_TTL: Joi.number().optional().default(60000),
   AUTH_THROTTLE_LIMIT: Joi.number().optional().default(10),
   FRONTEND_ORIGIN: Joi.string()

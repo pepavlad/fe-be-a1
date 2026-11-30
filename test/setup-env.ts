@@ -26,6 +26,7 @@ const defaults: Record<string, string> = {
   JWT_ISSUER: 'mnt-e2e',
   JWT_AUDIENCE: 'mnt-e2e-web',
   LOGIN_LINK_BASE_URL: 'http://localhost:4200/confirm-login',
+  PUBLIC_API_BASE_URL: 'https://api.example.test',
   SMTP_HOST: 'localhost',
   SMTP_PORT: '1025',
   MAIL_FROM: 'noreply@example.com',

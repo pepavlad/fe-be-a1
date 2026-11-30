@@ -27,6 +27,7 @@ const validEnv = {
   JWT_ISSUER: 'mnt',
   JWT_AUDIENCE: 'mnt-web',
   LOGIN_LINK_BASE_URL: 'https://app.example.com/confirm-login',
+  PUBLIC_API_BASE_URL: 'https://api.example.com',
 };
 
 const validate = (overrides: Record<string, unknown> = {}) =>
@@ -341,5 +342,14 @@ describe('configValidationSchema (object storage)', () => {
         OBJECT_STORAGE_S3_SECRET_ACCESS_KEY: '',
       }).error,
     ).toBeUndefined();
+  });
+});
+
+describe('configValidationSchema (public api url)', () => {
+  it('PUBLIC_API_BASE_URL must be https', () => {
+    expect(validate({ PUBLIC_API_BASE_URL: 'http://x' }).error).toBeDefined();
+    expect(validate({ PUBLIC_API_BASE_URL: 'nope' }).error).toBeDefined();
+    expect(without('PUBLIC_API_BASE_URL').error).toBeDefined();
+    expect(validate().error).toBeUndefined();
   });
 });

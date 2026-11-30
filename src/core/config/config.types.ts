@@ -48,6 +48,8 @@ export interface Config {
   JWT_ISSUER: string;
   JWT_AUDIENCE: string;
   LOGIN_LINK_BASE_URL: string;
+  /** Public https origin of this API, used to build photo URLs */
+  PUBLIC_API_BASE_URL: string;
   AUTH_THROTTLE_TTL?: number;
   AUTH_THROTTLE_LIMIT?: number;
   /**
