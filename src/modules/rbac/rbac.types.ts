@@ -32,6 +32,11 @@ export interface PolicyDecision {
 export interface RequiredPermission {
   permission: string;
   action: string;
+  /**
+   * Extra action needed when the route param `param` is not the caller's own
+   * user id (compared as raw strings; a missing param counts as foreign).
+   */
+  foreign?: { param: string; action: string };
 }
 
 export type AdminOperation =
