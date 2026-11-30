@@ -17,7 +17,7 @@ The global `AccessGuard` runs before pipes, so the order is **401 → 403 → 40
 
 1. 401 `invalid_session`: no or bad session, or the actor is not `active`.
 2. 403 `permission_denied`: no `users@read`; or a foreign id without `read_any`.
-3. 400 (Nest's default validation body): `userId` does not match `/^[A-Za-z0-9_-]{1,128}$/`. Only a caller already allowed gets here; a malformed id without a session is 401, and one without `read_any` is 403.
+3. 400 (Nest's default validation body): `userId` does not match `/^[A-Za-z0-9_-]{1,128}$/`. Only a caller already allowed gets here; a malformed id without a session is 401, and one without `read_any` is 403. Fastify `maxParamLength` is 256 (`fastifyAdapterOptions`), so a 129-256 character id reaches this 400 instead of a router 414.
 4. 404 `not_found`: no such user. A well-formed id that is not a UUID (`users.id` is `uuid`) is 404 without a query (D4), so Postgres never raises `22P02`.
 5. 503 `service_unavailable`: the database or the store failed.
 
@@ -35,13 +35,13 @@ Exactly `id, email, displayName, photoUrl, status, createdAt, updatedAt` (`utils
 
 - `email` as stored (normalized: trimmed, lowercased). `displayName` may be `null`.
 - `createdAt` / `updatedAt`: `Date.prototype.toISOString()` (UTC, RFC 3339).
-- `photoUrl`: `${PUBLIC_API_BASE_URL without trailing "/"}/users/${encodeURIComponent(id)}/photo`; `null` when `photo_key` is null or the status is `deleting` / `deleted`.
+- `photoUrl`: `${PUBLIC_API_BASE_URL without trailing "/"}/users/${encodeURIComponent(id)}/photo`; `null` when `photo_key` is null or the status is `deleting` / `deleted`. `PUBLIC_API_BASE_URL` must be https and carry no `?` or `#`.
 - All five statuses (`pending, active, blocked, deleting, deleted`) are readable by an allowed caller. The status hides only the photo.
 - `photo_key`, the password hash and roles never leave the module.
 
 ## Photo
 
-- 200 headers: `Content-Type: image/webp`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=300`. The body is streamed from the store.
+- 200 headers: `Content-Type: image/webp`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=300`. They are set on the success path only: 400/404/503 carry no `Cache-Control`. The body is streamed from the store.
 - 404 `not_found`: no user, no `photo_key`, or the status is `deleting` / `deleted` (the same body as a missing user).
 - 503 `service_unavailable`: the row has a key but the store has no object (`inconsistent`, D8), or the store is down (`unavailable`). The key is never returned or logged.
 
@@ -52,7 +52,8 @@ Exactly `id, email, displayName, photoUrl, status, createdAt, updatedAt` (`utils
 - `OBJECT_STORAGE_DRIVER=local` (default outside production): files under `OBJECT_STORAGE_LOCAL_DIR` (default `var/object-storage`). One development instance only. A key that escapes the root, or names a directory, is `not_found`.
 - `OBJECT_STORAGE_DRIVER=s3`: any S3-compatible store (`OBJECT_STORAGE_S3_BUCKET`, `_REGION` required; `_ENDPOINT`, `_FORCE_PATH_STYLE`, `_ACCESS_KEY_ID` + `_SECRET_ACCESS_KEY` together or neither for the default credential chain).
 - With `NODE_ENV=production` Joi requires `s3` and rejects `local` at startup.
-- S3 `DeleteObject` answers 204 for a missing key, so `delete` runs `HeadObject` first; a 404 there is `not_found`.
+- S3 `DeleteObject` answers 204 for a missing key, so `delete` runs `HeadObject` first; a 404 there is `not_found`, except `NoSuchBucket` (wrong bucket), which is `unavailable`.
+- The S3 client has fixed timeouts, no env: connection 3 s, request 10 s, so a stalled store answers 503 instead of hanging.
 
 ## Rate limits (D5)
 

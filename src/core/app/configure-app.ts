@@ -16,6 +16,8 @@ import { validationPipeOptions } from './validation';
  */
 export function fastifyAdapterOptions(): FastifyServerOptions {
   return {
+    // Ids are 1-128 chars; the default 100 would 414 before the guards run.
+    maxParamLength: 256,
     trustProxy: String(process.env.TRUST_PROXY).toLowerCase() === 'true',
   };
 }

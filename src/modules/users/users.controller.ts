@@ -1,7 +1,6 @@
 import {
   Controller,
   Get,
-  Header,
   HttpException,
   Param,
   Req,
@@ -66,8 +65,6 @@ export class UsersController {
   @RequirePermission('users', 'read', {
     foreign: { param: 'userId', action: 'read_any' },
   })
-  @Header('Cache-Control', 'private, max-age=300')
-  @Header('X-Content-Type-Options', 'nosniff')
   async getPhoto(
     @Param() { userId }: UserIdParamDto,
     @CurrentUserId() actorUserId: string,
@@ -84,8 +81,16 @@ export class UsersController {
 
     switch (result.kind) {
       case 'found':
-        report.success();
-        return new StreamableFile(result.body, { type: 'image/webp' });
+        // Headers only on success: a static @Header would also mark 400/404/503.
+        try {
+          report.success();
+          void reply.header('Cache-Control', 'private, max-age=300');
+          void reply.header('X-Content-Type-Options', 'nosniff');
+          return new StreamableFile(result.body, { type: 'image/webp' });
+        } catch (error) {
+          result.body.destroy();
+          throw error;
+        }
       case 'not_found':
         throw report.fail('not_found', new UserNotFoundError());
       case 'inconsistent':

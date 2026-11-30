@@ -261,6 +261,20 @@ describe('Users profile read (e2e)', () => {
     expect(res.json()).toEqual(INVALID_SESSION);
   });
 
+  describe('long ids', () => {
+    it.each([
+      ['profile', profile],
+      ['photo', photo],
+    ])(
+      '%s: 128 chars is 404, 129 is 400, no cookie is 401',
+      async (_n, call) => {
+        expect((await call('a'.repeat(128), auditor)).statusCode).toBe(404);
+        expect((await call('a'.repeat(129), auditor)).statusCode).toBe(400);
+        expect((await call('a'.repeat(128))).statusCode).toBe(401);
+      },
+    );
+  });
+
   describe('photo', () => {
     it('serves the stored bytes with the fixed headers', async () => {
       const key = `p/${reader.userId}.webp`;
@@ -285,6 +299,8 @@ describe('Users profile read (e2e)', () => {
       const res = await photo(reader.userId, auditor);
       expect(res.statusCode).toBe(404);
       expect(res.json()).toEqual(NOT_FOUND);
+      expect(res.headers['cache-control'] ?? '').not.toContain('max-age=300');
+      expect(res.headers['x-content-type-options']).toBeUndefined();
     });
 
     it('a deleting user with a key is 404', async () => {
@@ -307,6 +323,7 @@ describe('Users profile read (e2e)', () => {
 
       expect(res.statusCode).toBe(503);
       expect(res.json()).toEqual(SERVICE_UNAVAILABLE);
+      expect(res.headers['cache-control'] ?? '').not.toContain('max-age=300');
       expect(res.body).not.toContain(SECRET_KEY);
       expect(res.body).not.toContain('key-7f3a9c2e');
       expect(res.body).not.toContain(process.env.OBJECT_STORAGE_LOCAL_DIR);

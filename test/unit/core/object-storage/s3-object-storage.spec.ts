@@ -48,6 +48,16 @@ describe('S3ObjectStorage', () => {
       expect(await storage.read('k')).toEqual({ kind: 'not_found' });
     });
 
+    it('maps NoSuchBucket to unavailable, not not_found', async () => {
+      send.mockRejectedValue(
+        errorWith({ name: 'NoSuchBucket', $metadata: { httpStatusCode: 404 } }),
+      );
+      await expect(storage.read('k')).resolves.toEqual({
+        kind: 'unavailable',
+        errorName: 'NoSuchBucket',
+      });
+    });
+
     it('maps an HTTP 404 to not_found', async () => {
       send.mockRejectedValue(
         errorWith({ name: 'Whatever', $metadata: { httpStatusCode: 404 } }),

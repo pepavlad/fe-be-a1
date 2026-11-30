@@ -59,6 +59,10 @@ export class S3ObjectStorage implements ObjectStorage {
     const e = err as
       | { name?: string; $metadata?: { httpStatusCode?: number } }
       | undefined;
+    // A wrong bucket is a configuration fault, not a missing object.
+    if (e?.name === 'NoSuchBucket') {
+      return { kind: 'unavailable', errorName: 'NoSuchBucket' };
+    }
     if (
       e?.name === 'NoSuchKey' ||
       e?.name === 'NotFound' ||

@@ -6,6 +6,7 @@ import { ConfigService } from '@/core/config/config.service';
 
 import { LocalObjectStorage } from './local-object-storage';
 import { OBJECT_STORAGE, ObjectStorage } from './object-storage';
+import { s3ClientConfig } from './s3-client-config';
 import { S3ObjectStorage } from './s3-object-storage';
 
 @Module({
@@ -20,21 +21,7 @@ import { S3ObjectStorage } from './s3-object-storage';
           return new LocalObjectStorage(config.get('OBJECT_STORAGE_LOCAL_DIR'));
         }
         if (driver === 's3') {
-          const accessKeyId = config.get('OBJECT_STORAGE_S3_ACCESS_KEY_ID');
-          const secretAccessKey = config.get(
-            'OBJECT_STORAGE_S3_SECRET_ACCESS_KEY',
-          );
-          const client = new S3Client({
-            region: config.get('OBJECT_STORAGE_S3_REGION'),
-            endpoint: config.get('OBJECT_STORAGE_S3_ENDPOINT') || undefined,
-            forcePathStyle:
-              String(config.get('OBJECT_STORAGE_S3_FORCE_PATH_STYLE')) ===
-              'true',
-            credentials:
-              accessKeyId && secretAccessKey
-                ? { accessKeyId, secretAccessKey }
-                : undefined,
-          });
+          const client = new S3Client(s3ClientConfig(config));
           return new S3ObjectStorage(
             client,
             config.get('OBJECT_STORAGE_S3_BUCKET'),

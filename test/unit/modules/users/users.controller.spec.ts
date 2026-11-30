@@ -15,9 +15,12 @@ describe('UsersController', () => {
   let audit: { read: jest.Mock };
   let controller: UsersController;
   const req = { id: 'r1' } as unknown as FastifyRequest;
-  const reply = { elapsedTime: 12.4 } as unknown as FastifyReply;
+  let header: jest.Mock;
+  let reply: FastifyReply;
 
   beforeEach(() => {
+    header = jest.fn();
+    reply = { elapsedTime: 12.4, header } as unknown as FastifyReply;
     profile = { getProfile: jest.fn(), openPhoto: jest.fn() };
     audit = { read: jest.fn() };
     controller = new UsersController(
@@ -111,18 +114,44 @@ describe('UsersController', () => {
       const r = await controller.getPhoto({ userId: 'a' }, 'a', req, reply);
       expect(r).toBeInstanceOf(StreamableFile);
       expect(r.getHeaders().type).toBe('image/webp');
-      const headers = Reflect.getMetadata(
-        HEADERS_METADATA,
-        // eslint-disable-next-line @typescript-eslint/unbound-method
-        UsersController.prototype.getPhoto,
-      ) as { name: string; value: string }[];
-      expect(headers).toEqual(
-        expect.arrayContaining([
-          { name: 'Cache-Control', value: 'private, max-age=300' },
-          { name: 'X-Content-Type-Options', value: 'nosniff' },
-        ]),
+      expect(header).toHaveBeenCalledWith(
+        'Cache-Control',
+        'private, max-age=300',
       );
+      expect(header).toHaveBeenCalledWith('X-Content-Type-Options', 'nosniff');
       expect(audit.read).not.toHaveBeenCalled();
+    });
+
+    it('declares no static @Header (it would also apply to errors)', () => {
+      expect(
+        Reflect.getMetadata(
+          HEADERS_METADATA,
+          // eslint-disable-next-line @typescript-eslint/unbound-method
+          UsersController.prototype.getPhoto,
+        ),
+      ).toBeUndefined();
+    });
+
+    it.each([
+      ['inconsistent', {}],
+      ['unavailable', { errorName: 'X' }],
+      ['not_found', {}],
+    ])('%s sets no cache headers', async (kind, extra) => {
+      profile.openPhoto.mockResolvedValue({ kind, ...extra });
+      await thrown(controller.getPhoto({ userId: 'a' }, 'a', req, reply));
+      expect(header).not.toHaveBeenCalled();
+    });
+
+    it('destroys the opened stream when the success audit throws', async () => {
+      const body = Readable.from(['x']);
+      profile.openPhoto.mockResolvedValue({ kind: 'found', body });
+      audit.read.mockImplementation(() => {
+        throw new Error('log down');
+      });
+      await expect(
+        controller.getPhoto({ userId: 'b' }, 'a', req, reply),
+      ).rejects.toThrow('log down');
+      expect(body.destroyed).toBe(true);
     });
 
     it('inconsistent is 503 and logs no key', async () => {

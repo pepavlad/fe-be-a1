@@ -352,4 +352,11 @@ describe('configValidationSchema (public api url)', () => {
     expect(without('PUBLIC_API_BASE_URL').error).toBeDefined();
     expect(validate().error).toBeUndefined();
   });
+
+  it.each(['https://x/?a=1', 'https://x/#frag', 'https://x/api?'])(
+    'PUBLIC_API_BASE_URL rejects query or fragment: %s',
+    (url) => {
+      expect(validate({ PUBLIC_API_BASE_URL: url }).error).toBeDefined();
+    },
+  );
 });
